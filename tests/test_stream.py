@@ -39,3 +39,19 @@ def test_spike_injection_creates_cluster() -> None:
     )
     assert len(cluster) == 5
     assert all(item["queue"] == "technical_support" for item in cluster)
+
+
+def test_blank_subject_is_not_shown_as_nan(tmp_path, monkeypatch):
+    import pandas as pd
+
+    from copilot.incidents import simulate_stream as sim
+
+    splits = tmp_path / "data" / "splits"
+    splits.mkdir(parents=True)
+    pd.DataFrame({"subject": ["", "VPN down"], "body": ["My invoice is wrong.", "Nobody can connect."],
+                  "queue": ["billing_and_payments", "it_support"], "priority": ["low", "high"],
+                  "language": ["en", "en"]}).to_csv(splits / "test.csv", index=False)
+    monkeypatch.setattr(sim, "PROJECT_ROOT", tmp_path)
+    records = sim._english_records()
+    assert records[0]["subject"] == "My invoice is wrong."
+    assert all(r["ticket_id"].startswith("TST-") for r in records)

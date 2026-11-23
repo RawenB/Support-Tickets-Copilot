@@ -91,11 +91,11 @@ def _predict_ticket(text: str) -> tuple[str, str, float]:
 def _english_records() -> list[dict[str, Any]]:
     split_path = PROJECT_ROOT / "data" / "splits" / "test.csv"
     if split_path.exists():
-        frame = pd.read_csv(split_path)
+        frame = pd.read_csv(split_path, keep_default_na=False)
     else:
         csv_path = PROJECT_ROOT / "data" / "raw" / "customer-support-tickets.csv"
         if csv_path.exists():
-            frame = pd.read_csv(csv_path)
+            frame = pd.read_csv(csv_path, keep_default_na=False)
         else:
             return []
     if "language" in frame.columns:
@@ -104,15 +104,17 @@ def _english_records() -> list[dict[str, Any]]:
         frame = frame[frame["text"].fillna("").str.len() > 0].copy()
     records: list[dict[str, Any]] = []
     for index, row in frame.iterrows():
-        subject = str(row.get("subject") or row.get("title") or f"Ticket {index}")
         body = str(row.get("body") or row.get("message") or row.get("text") or "Support request")
+        # A blank subject is common in real tickets: show the start of the body instead.
+        subject = str(row.get("subject") or row.get("title") or "").strip() or body.strip()[:80]
         queue = str(row.get("queue") or "general")
         priority = str(row.get("priority") or "medium")
         email = str(row.get("customer_email") or row.get("email") or f"user{index}@example.com")
         language = str(row.get("language") or "en")
         records.append(
             {
-                "ticket_id": str(row.get("ticket_id") or row.get("id") or f"SIM-{index:04d}"),
+                # TST- prefix: replayed test-split tickets never collide with seeded SIM- tickets
+                "ticket_id": str(row.get("ticket_id") or row.get("id") or f"TST-{index:05d}"),
                 "subject": subject,
                 "body": body,
                 "queue": queue,

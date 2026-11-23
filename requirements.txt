@@ -21,3 +21,7 @@ seaborn
 pyyaml
 pytest
 ruff
+fastapi
+uvicorn
+httpx
+email-validator

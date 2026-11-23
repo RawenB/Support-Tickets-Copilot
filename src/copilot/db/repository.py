@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -11,7 +12,7 @@ from typing import Any
 import yaml
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
-DB_PATH = PROJECT_ROOT / "data" / "support_copilot.db"
+DB_PATH = Path(os.environ.get("COPILOT_DB_PATH") or PROJECT_ROOT / "data" / "support_copilot.db")
 
 
 def _connect() -> sqlite3.Connection:
