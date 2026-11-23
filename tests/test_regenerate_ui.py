@@ -19,7 +19,9 @@ def _button(at: AppTest, label: str):
 def app(make_ticket):
     make_ticket("R-1", priority="critical", subject="API timeout", body="API calls time out for many users.")
     make_ticket("R-2", priority="low", subject="Invoice question", body="Why was I charged twice?")
-    at = AppTest.from_file(APP, default_timeout=60).run()
+    at = AppTest.from_file(APP, default_timeout=60)
+    at.session_state["user"] = {"email": "agent@example.com", "name": "Agent", "role": "agent", "active": True}
+    at.run()
     assert not at.exception, at.exception
     return at
 

@@ -7,6 +7,7 @@ from typing import Any
 
 import streamlit as st
 
+from app.services.session import current_agent
 from app.services.ticket_service import (
     confirm_routing,
     correct_routing,
@@ -293,6 +294,7 @@ def inbox_view() -> None:
                     str(selected["ticket_id"]),
                     text=draft_text,
                     source="agent",
+                    agent=current_agent(),
                 ),
                 advance=False,
             )
@@ -301,13 +303,13 @@ def inbox_view() -> None:
             draft_text = st.session_state.get(f"draft_{selected['ticket_id']}", "")
             _run_action_and_refresh(
                 str(selected["ticket_id"]),
-                lambda: send_reply(str(selected["ticket_id"]), text=draft_text, agent="agent"),
+                lambda: send_reply(str(selected["ticket_id"]), text=draft_text, agent=current_agent()),
             )
 
         def _regenerate_action() -> None:
             result = _run_action_and_refresh(
                 str(selected["ticket_id"]),
-                lambda: regenerate_draft(str(selected["ticket_id"]), agent="agent"),
+                lambda: regenerate_draft(str(selected["ticket_id"]), agent=current_agent()),
                 advance=False,
             )
             if result.ok:
@@ -320,14 +322,14 @@ def inbox_view() -> None:
                 lambda: reject_draft(
                     str(selected["ticket_id"]),
                     text=st.session_state.get(draft_key, ""),
-                    agent="agent",
+                    agent=current_agent(),
                 ),
             )
 
         def _escalate_action() -> None:
             _run_action_and_refresh(
                 str(selected["ticket_id"]),
-                lambda: escalate(str(selected["ticket_id"]), agent="agent"),
+                lambda: escalate(str(selected["ticket_id"]), agent=current_agent()),
             )
 
         action_cols = st.columns([1.4, 1.2, 1, 1, 1])
@@ -384,7 +386,7 @@ def inbox_view() -> None:
             priority_choices = ["Keep current", *get_priority_choices()]
 
             def _confirm_route() -> None:
-                result = confirm_routing(str(selected["ticket_id"]), agent="agent")
+                result = confirm_routing(str(selected["ticket_id"]), agent=current_agent())
                 st.toast(result.message)
 
             router_cols[0].button(
@@ -422,7 +424,7 @@ def inbox_view() -> None:
                     queue=queue_value,
                     priority=priority_value,
                     team=get_queue_team_map().get(queue_value, "Support Desk"),
-                    agent="agent",
+                    agent=current_agent(),
                 )
                 _run_action_and_refresh(str(selected["ticket_id"]), lambda: result)
 

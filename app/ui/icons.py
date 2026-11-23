@@ -30,6 +30,7 @@ ICONS: dict[str, str] = {
     "confirm": "check",
     "spike": "bolt",
     "login": "login",
+    "logout": "logout",
     # Content
     "brand": "support_agent",
     "sources": "library_books",

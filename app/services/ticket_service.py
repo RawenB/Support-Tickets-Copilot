@@ -27,6 +27,7 @@ from copilot.db.repository import (
 from copilot.db.repository import (
     save_draft as repo_save_draft,
 )
+from copilot.delivery import deliver_reply
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("support_copilot.ticket_service")
@@ -386,6 +387,7 @@ def save_draft(
     text: str,
     source: str = "agent",
     sources: list[dict[str, Any]] | None = None,
+    agent: str = "agent",
 ) -> ActionResult:
     """Persist a new draft version from the UI or reviewer."""
 
@@ -395,7 +397,7 @@ def save_draft(
             return ActionResult(False, "Draft cannot be empty.", {"ticket_id": ticket_id})
         draft = save_draft_in_repo(ticket_id, text=cleaned, source=source, sources=sources or [])
         update_ticket_fields(ticket_id, status="in_review")
-        log_ticket_decision(ticket_id, action="edited", agent="agent")
+        log_ticket_decision(ticket_id, action="edited", agent=agent)
         return ActionResult(
             True,
             f"Draft saved as version {draft['version']}.",
@@ -495,6 +497,11 @@ def send_reply(ticket_id: str, *, text: str, agent: str = "agent") -> ActionResu
         cleaned = (text or "").strip()
         if not cleaned:
             return ActionResult(False, "Reply text is empty.", {"ticket_id": ticket_id})
+        ticket = get_ticket_by_id(str(ticket_id)) or {"ticket_id": ticket_id}
+        delivery = deliver_reply(ticket, cleaned, agent=agent)
+        if not delivery.ok:
+            log_ticket_decision(str(ticket_id), action="send_failed", agent=agent)
+            return ActionResult(False, delivery.detail, {"ticket_id": ticket_id, "delivery": delivery.status})
         draft = get_latest_draft(str(ticket_id))
         original = str(draft.get("text", "")) if draft else ""
         outcome = "accepted" if cleaned == original else "edited"
@@ -513,8 +520,9 @@ def send_reply(ticket_id: str, *, text: str, agent: str = "agent") -> ActionResu
         log_ticket_decision(str(ticket_id), action=decision, agent=agent)
         return ActionResult(
             True,
-            f"Reply {outcome} and ticket marked resolved.",
-            {"ticket_id": ticket_id, "outcome": outcome, "edit_distance": int(distance)},
+            f"{delivery.detail} Ticket marked resolved.",
+            {"ticket_id": ticket_id, "outcome": outcome, "edit_distance": int(distance),
+             "delivery": delivery.status, "outbox_id": delivery.outbox_id},
         )
 
     return _safe_action_wrapper("Send reply", _operation)

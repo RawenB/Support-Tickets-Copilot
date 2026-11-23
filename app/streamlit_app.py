@@ -14,6 +14,7 @@ if __package__ in {None, ""}:
         if path_str not in sys.path:
             sys.path.insert(0, path_str)
 
+from app.services.session import DEMO_USER, current_user, is_admin, sign_in, sign_out
 from app.services.ticket_service import get_dashboard_metrics, is_demo_mode
 from app.ui.icons import material_ref
 from app.ui.layout import render_topbar, sidebar_brand, sidebar_note
@@ -25,6 +26,7 @@ from app.views.admin_pipeline import admin_pipeline_view
 from app.views.inbox import inbox_view
 from app.views.incidents import incidents_view
 from app.views.needs_review import needs_review_view
+from copilot import auth
 
 logging.basicConfig(level=logging.INFO)
 
@@ -35,9 +37,11 @@ st.set_page_config(
 )
 inject_styles()
 
-st.session_state.setdefault("authenticated", True)
+if is_demo_mode() and current_user() is None:
+    # `make demo`: explicit, labelled demo session so the app can be shown without accounts.
+    st.session_state["user"] = DEMO_USER
 
-if not st.session_state["authenticated"]:
+if current_user() is None:
     st.markdown(
         '<div style="max-width:420px; margin:12vh auto 0;">'
         '<div class="page-title">Support Copilot</div>'
@@ -45,26 +49,43 @@ if not st.session_state["authenticated"]:
         "</div>",
         unsafe_allow_html=True,
     )
-    with st.form("login", border=True):
-        st.text_input("Agent email", key="agent_email")
-        st.text_input("Password", type="password")
-        if st.form_submit_button(
-            "Continue", type="primary", width="stretch", icon=material_ref("login")
-        ):
-            st.session_state["authenticated"] = True
-            st.rerun()
+    _, center, _ = st.columns([1, 1.2, 1])
+    with center:
+        if not auth.has_users():
+            st.info(
+                "No accounts exist yet. Create the first administrator in a terminal:\n\n"
+                "`python -m copilot.auth add --email you@example.com --role admin`"
+            )
+        with st.form("login", border=True):
+            email = st.text_input("Agent email", key="agent_email")
+            password = st.text_input("Password", type="password", key="agent_password")
+            submitted = st.form_submit_button(
+                "Sign in", type="primary", width="stretch", icon=material_ref("login")
+            )
+        if submitted:
+            ok, message = sign_in(email, password)
+            if ok:
+                st.rerun()
+            st.error(message)
     st.stop()
 
+user = current_user()
 with st.sidebar:
     sidebar_brand()
-    admin_mode = st.toggle(
-        "Admin mode",
-        value=False,
-        help="Enable admin-only operational views for models, data, and pipelines.",
-    )
+    admin_mode = False
+    if is_admin():
+        admin_mode = st.toggle(
+            "Admin mode",
+            key="admin_mode",
+            help="Show the admin-only views for models, data, and pipelines.",
+        )
     sidebar_note(
-        "Human-in-the-loop by design. The agent confirms every outbound reply."
+        f"Signed in as {user['name']} ({user['role']}). "
+        "Human-in-the-loop by design: the agent confirms every outbound reply."
     )
+    if st.button("Sign out", icon=material_ref("logout"), width="stretch"):
+        sign_out()
+        st.rerun()
 
 workspace_pages = [
     st.Page(inbox_view, title="Inbox", icon=material_ref("inbox"), url_path="inbox"),
