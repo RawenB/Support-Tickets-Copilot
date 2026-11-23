@@ -15,8 +15,13 @@ source .venv/bin/activate
 dvc pull           # data + model artifacts from the DVC remote
 dvc repro          # ingest -> clean -> dedupe -> split -> validate -> train -> evaluate (+ RAG)
 make gate          # quality gates on reports/metrics_*.json
-make app           # launch Streamlit on http://localhost:8501
+python -m copilot.auth add --email you@example.com --role admin   # first account
+make app           # web app on http://localhost:8501
+make api           # REST API on http://127.0.0.1:8000/docs
 ```
+
+Or with Docker: `docker compose up --build` (app on :8501, API on :8000). Accounts, email
+delivery, the API and Docker are described in `docs/OPERATIONS.md`.
 
 | Model (test, data-v2) | macro F1 | novel-ticket macro F1 |
 |---|---|---|

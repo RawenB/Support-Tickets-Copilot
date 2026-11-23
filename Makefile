@@ -5,7 +5,7 @@ VERSION ?=
 
 .PHONY: setup data validate train train-queue train-priority train-fast evaluate rag stream drift \
         retrain promote rollback gate repro status metrics params plots push pull release \
-        mlflow-ui mlflow-smoke app demo test lint
+        mlflow-ui mlflow-smoke app demo api user users reclassify outbox docker-build docker-up test lint
 
 setup:
 	$(PYTHON) -m pip install -r requirements.txt
@@ -87,8 +87,29 @@ mlflow-ui:
 mlflow-smoke:
 	$(PYTHON) scripts/mlflow_smoke.py
 
-app:
+app:              ## web app (sign in with an account created by `make user`)
 	streamlit run app/streamlit_app.py
+
+api:              ## REST API on http://127.0.0.1:8000/docs
+	uvicorn app.api:api --host 127.0.0.1 --port 8000
+
+user:             ## make user EMAIL=lead@example.com ROLE=admin
+	$(PYTHON) -m copilot.auth add --email $(EMAIL) --role $(or $(ROLE),agent)
+
+users:
+	$(PYTHON) -m copilot.auth list
+
+reclassify:       ## re-score open tickets with the current champions
+	$(PYTHON) -m copilot.models.reclassify
+
+outbox:           ## show replies waiting in the outbox
+	$(PYTHON) -m copilot.delivery list
+
+docker-build:
+	docker build -t support-copilot:latest .
+
+docker-up:        ## app :8501 + api :8000 (needs `dvc pull` and COPILOT_API_KEY in .env)
+	docker compose up
 
 demo:
 	COPILOT_DEMO_MODE=1 streamlit run app/streamlit_app.py

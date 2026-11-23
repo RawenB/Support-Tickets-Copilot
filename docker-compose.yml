@@ -1,0 +1,37 @@
+# docker compose up --build
+#   app -> http://localhost:8501   api -> http://localhost:8000/docs
+# Prerequisites: `dvc pull` (models/, data/faq_index/) and a .env file with
+# COPILOT_API_KEY (and optionally SMTP_* for email delivery).
+services:
+  app:
+    build: .
+    image: support-copilot:latest
+    command: app
+    ports: ["8501:8501"]
+    env_file: [.env]
+    volumes:
+      - ./models:/srv/models:ro
+      - ./data/faq_index:/srv/data/faq_index:ro
+      - ./reports:/srv/reports:ro
+      - copilot-db:/srv/data/db
+    environment:
+      COPILOT_DB_PATH: /srv/data/db/support_copilot.db
+    restart: unless-stopped
+
+  api:
+    image: support-copilot:latest
+    command: api
+    depends_on: [app]
+    ports: ["8000:8000"]
+    env_file: [.env]
+    volumes:
+      - ./models:/srv/models:ro
+      - ./data/faq_index:/srv/data/faq_index:ro
+      - ./reports:/srv/reports:ro
+      - copilot-db:/srv/data/db
+    environment:
+      COPILOT_DB_PATH: /srv/data/db/support_copilot.db
+    restart: unless-stopped
+
+volumes:
+  copilot-db:
