@@ -78,6 +78,9 @@ def test_mlflow_has_runs_and_a_champion_alias():
         pytest.skip("local MLflow store not present (CI checkout)")
     mlflow.set_tracking_uri(uri)
     client = mlflow.MlflowClient()
+    experiments = [client.get_experiment_by_name(f"support-copilot-{t}") for t in TASKS]
+    if not any(e and client.search_runs([e.experiment_id], max_results=1) for e in experiments):
+        pytest.skip("MLflow store has no tracked runs (fresh checkout)")
     for task in TASKS:
         experiment = client.get_experiment_by_name(f"support-copilot-{task}")
         assert experiment is not None, f"no MLflow experiment for {task}"

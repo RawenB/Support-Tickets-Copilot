@@ -1,6 +1,9 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
 
 from copilot.incidents.simulate_stream import create_spike_cluster, insert_ticket_event
 
@@ -20,6 +23,14 @@ def test_simulator_inserts_ticket_event() -> None:
     assert record["created_at"]
 
 
+ROOT = Path(__file__).resolve().parents[1]
+REAL_TICKETS = [ROOT / "data" / "splits" / "test.csv", ROOT / "data" / "raw" / "customer-support-tickets.csv"]
+
+
+@pytest.mark.skipif(
+    not any(path.exists() for path in REAL_TICKETS),
+    reason="real tickets not present: run `dvc pull`",
+)
 def test_spike_injection_creates_cluster() -> None:
     cluster = create_spike_cluster(
         start_time=datetime.utcnow() - timedelta(minutes=3),

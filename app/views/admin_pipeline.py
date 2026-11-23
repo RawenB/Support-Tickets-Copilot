@@ -23,7 +23,17 @@ def _load_stages() -> dict[str, Any]:
     except yaml.YAMLError:
         return {}
     stages = payload.get("stages")
-    return stages if isinstance(stages, dict) else {}
+    if not isinstance(stages, dict):
+        return {}
+    expanded: dict[str, Any] = {}
+    for name, stage in stages.items():
+        # `foreach`/`do` stages (e.g. train@queue, train@priority) expand to one stage per item.
+        if isinstance(stage, dict) and "foreach" in stage and isinstance(stage.get("do"), dict):
+            for item in stage["foreach"]:
+                expanded[f"{name}@{item}"] = stage["do"]
+        else:
+            expanded[name] = stage if isinstance(stage, dict) else {}
+    return expanded
 
 
 def admin_pipeline_view() -> None:
@@ -89,7 +99,7 @@ def admin_pipeline_view() -> None:
             for index, (name, stage) in enumerate(stages.items(), start=1):
                 deps = stage.get("deps") or []
                 outs = stage.get("outs") or []
-                st.markdown(f"**{index}. {name.replace('_', ' ').title()}**")
+                st.markdown(f"**{index}. {name.replace('_', ' ').replace('@', ' · ').title()}**")
                 details = []
                 if deps:
                     details.append(f"{len(deps)} dependencies")
