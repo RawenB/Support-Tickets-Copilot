@@ -3,6 +3,9 @@
 #   docker compose up --build                     app :8501, api :8000
 #   docker compose --profile mlops up --build     + MLflow :5001, Prefect :4200, scheduler
 #   docker compose run --rm pipeline              one orchestrated training run, then exit
+#   docker compose --profile monitoring up -d     + Prometheus :9090, Grafana :3000
+#   scripts/deploy.sh staging|prod                the same app + api as a named environment
+#                                                 (deploy/<env>.env: image tag, ports)
 #
 # Prerequisites: `dvc pull` (models/, data/faq_index/) and a .env file with
 # COPILOT_API_KEY (and optionally SMTP_* for email delivery).
@@ -34,9 +37,9 @@ services:
     build:
       context: .
       target: serve
-    image: support-copilot:latest
+    image: ${COPILOT_IMAGE:-support-copilot:latest}
     command: app
-    ports: ["8501:8501"]
+    ports: ["${APP_PORT:-8501}:8501"]
     env_file: [.env]
     volumes:
       - ./models:/srv/models:ro
@@ -45,21 +48,56 @@ services:
       - copilot-db:/srv/data/db
     environment:
       COPILOT_DB_PATH: /srv/data/db/support_copilot.db
+      COPILOT_ENV: ${COPILOT_ENV:-dev}
     restart: unless-stopped
 
   api:
-    image: support-copilot:latest
+    image: ${COPILOT_IMAGE:-support-copilot:latest}
     command: api
     depends_on: [app]
-    ports: ["8000:8000"]
+    ports: ["${API_PORT:-8000}:8000"]
     env_file: [.env]
     volumes:
       - ./models:/srv/models:ro
       - ./data/faq_index:/srv/data/faq_index:ro
       - ./reports:/srv/reports:ro
       - copilot-db:/srv/data/db
+      - copilot-logs:/srv/logs          # structured prediction logs (predictions.jsonl)
     environment:
       COPILOT_DB_PATH: /srv/data/db/support_copilot.db
+      COPILOT_PREDICTION_LOG: /srv/logs/predictions.jsonl
+      COPILOT_ENV: ${COPILOT_ENV:-dev}
+      COPILOT_API_KEY: ${COPILOT_API_KEY:-}     # from .env, or exported by scripts/deploy.sh
+    restart: unless-stopped
+
+  # ------------------------------------------------------------------ monitoring (profile: monitoring)
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    profiles: ["monitoring"]
+    depends_on: [api]
+    ports: ["9090:9090"]
+    volumes:
+      - ./monitoring/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    profiles: ["monitoring"]
+    depends_on: [prometheus]
+    ports: ["3000:3000"]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"         # read-only viewers need no account
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/support-copilot.json
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
     restart: unless-stopped
 
   # ------------------------------------------------------------------ MLOps (profile: mlops)
@@ -106,4 +144,7 @@ services:
 
 volumes:
   copilot-db:
+  copilot-logs:
   prefect-home:
+  prometheus-data:
+  grafana-data:

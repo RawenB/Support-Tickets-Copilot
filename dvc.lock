@@ -3,14 +3,19 @@ stages:
   ingest:
     cmd: python -m copilot.data.pipeline ingest
     deps:
+    - path: data/raw/batches
+      hash: md5
+      md5: 9ee3b468ce7cdcb8d228f6b9529935aa.dir
+      size: 228
+      nfiles: 1
     - path: data/raw/customer-support-tickets.csv
       hash: md5
       md5: cfa15f0fee690f744ac70dd6250fb5cf
       size: 53316994
     - path: src/copilot/data/pipeline.py
       hash: md5
-      md5: 1fe0bbc622c9fd3780ba17dd977aade8
-      size: 10196
+      md5: a1d2374c00926dbab4259dc3c5ad2fbc
+      size: 10611
     outs:
     - path: data/interim/ingested.parquet
       hash: md5
@@ -25,8 +30,8 @@ stages:
       size: 24624368
     - path: src/copilot/data/pipeline.py
       hash: md5
-      md5: 1fe0bbc622c9fd3780ba17dd977aade8
-      size: 10196
+      md5: a1d2374c00926dbab4259dc3c5ad2fbc
+      size: 10611
     - path: src/copilot/data/text.py
       hash: md5
       md5: 696593b8a18d4af1231bb301b4175702
@@ -48,8 +53,8 @@ stages:
       size: 15072398
     - path: src/copilot/data/pipeline.py
       hash: md5
-      md5: 1fe0bbc622c9fd3780ba17dd977aade8
-      size: 10196
+      md5: a1d2374c00926dbab4259dc3c5ad2fbc
+      size: 10611
     outs:
     - path: data/processed/deduped.parquet
       hash: md5
@@ -64,8 +69,8 @@ stages:
       size: 12824192
     - path: src/copilot/data/pipeline.py
       hash: md5
-      md5: 1fe0bbc622c9fd3780ba17dd977aade8
-      size: 10196
+      md5: a1d2374c00926dbab4259dc3c5ad2fbc
+      size: 10611
     params:
       params.yaml:
         min_queue_count: 5
@@ -494,3 +499,167 @@ stages:
       hash: md5
       md5: 7b8a66f07b7f5f0dd0dd1ef289a1249a
       size: 4163
+  cross_validate@queue:
+    cmd: python -m copilot.models.cross_validate --task queue --folds 5
+    deps:
+    - path: data/splits/train.csv
+      hash: md5
+      md5: bc6065532d858c526a8a36f40b0a1d0b
+      size: 21622339
+    - path: data/splits/val.csv
+      hash: md5
+      md5: 35d98beaca7003f096b5370f32f1ab89
+      size: 4586658
+    - path: reports/metrics_queue.json
+      hash: md5
+      md5: 9995d9f556525f1ef0e6c1b0cd2086fc
+      size: 1064
+    - path: src/copilot/models/blend.py
+      hash: md5
+      md5: 18e0f6871d234cb0f9f016e06a59690b
+      size: 4090
+    - path: src/copilot/models/cross_validate.py
+      hash: md5
+      md5: 101f836e22ec4c7b3be2b103c4206e9e
+      size: 8859
+    - path: src/copilot/models/knn.py
+      hash: md5
+      md5: aa6a746aeec8b083855a51618f74d0e4
+      size: 4817
+    params:
+      params.yaml:
+        eval:
+          novelty_threshold: 0.6
+        seed: 42
+      configs/train_queue.yaml:
+        train:
+          task: queue
+          output_dir: models/queue_model
+          candidates:
+          - tfidf_sgd
+          - knn_char
+          - knn_word
+          - knn_embedding
+          - ensemble
+          refit_memory_on_train_val: true
+          tfidf:
+            ngram_max: 3
+            min_df: 1
+            max_features: 500000
+            alpha: 1e-06
+          knn:
+            char:
+              k: 15
+              power: 10
+            word:
+              k: 15
+              power: 4
+            embedding:
+              k: 5
+              power: 10
+              embedder: all-MiniLM-L6-v2
+          ensemble:
+            members:
+            - tfidf_sgd
+            - knn_char
+            - knn_word
+            - knn_embedding
+            grid_step: 0.1
+          transformer:
+            model_name: roberta-base
+            epochs: 4
+            batch_size: 16
+            learning_rate: 3e-05
+            weight_decay: 0.01
+            warmup_ratio: 0.06
+            max_length: 256
+            label_smoothing: 0.05
+            class_weight_power: 0.0
+            patience: 2
+    outs:
+    - path: reports/cv_queue.json
+      hash: md5
+      md5: c09d6f5ddb96510b5444ea211c2675c7
+      size: 5365
+  cross_validate@priority:
+    cmd: python -m copilot.models.cross_validate --task priority --folds 5
+    deps:
+    - path: data/splits/train.csv
+      hash: md5
+      md5: bc6065532d858c526a8a36f40b0a1d0b
+      size: 21622339
+    - path: data/splits/val.csv
+      hash: md5
+      md5: 35d98beaca7003f096b5370f32f1ab89
+      size: 4586658
+    - path: reports/metrics_priority.json
+      hash: md5
+      md5: e7089ab983c098ad58ea5e783c6c6bfb
+      size: 1048
+    - path: src/copilot/models/blend.py
+      hash: md5
+      md5: 18e0f6871d234cb0f9f016e06a59690b
+      size: 4090
+    - path: src/copilot/models/cross_validate.py
+      hash: md5
+      md5: 101f836e22ec4c7b3be2b103c4206e9e
+      size: 8859
+    - path: src/copilot/models/knn.py
+      hash: md5
+      md5: aa6a746aeec8b083855a51618f74d0e4
+      size: 4817
+    params:
+      params.yaml:
+        eval:
+          novelty_threshold: 0.6
+        seed: 42
+      configs/train_priority.yaml:
+        train:
+          task: priority
+          output_dir: models/priority_model
+          candidates:
+          - tfidf_sgd
+          - knn_char
+          - knn_word
+          - knn_embedding
+          - ensemble
+          refit_memory_on_train_val: true
+          tfidf:
+            ngram_max: 3
+            min_df: 1
+            max_features: 500000
+            alpha: 1e-06
+          knn:
+            char:
+              k: 15
+              power: 10
+            word:
+              k: 15
+              power: 4
+            embedding:
+              k: 5
+              power: 10
+              embedder: all-MiniLM-L6-v2
+          ensemble:
+            members:
+            - tfidf_sgd
+            - knn_char
+            - knn_word
+            - knn_embedding
+            grid_step: 0.1
+          transformer:
+            model_name: roberta-base
+            epochs: 4
+            batch_size: 16
+            learning_rate: 3e-05
+            weight_decay: 0.01
+            warmup_ratio: 0.06
+            max_length: 256
+            label_smoothing: 0.05
+            class_weight_power: 0.0
+            patience: 2
+    outs:
+    - path: reports/cv_priority.json
+      hash: md5
+      md5: 034d33b66f85fbdf4aa01a626df9a75a
+      size: 4885

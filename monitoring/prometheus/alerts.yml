@@ -1,0 +1,59 @@
+# Alert rules for Support Copilot. Thresholds mirror params.yaml (f1_gate, novel gate,
+# review_threshold) and the drift monitor (>= 200 live tickets before drift is trusted).
+groups:
+  - name: copilot-service
+    rules:
+      - alert: CopilotApiDown
+        expr: up{job="copilot-api"} == 0
+        for: 1m
+        labels: {severity: critical}
+        annotations:
+          summary: "The Support Copilot API is not answering /metrics"
+
+      - alert: HighErrorRate
+        expr: |
+          sum(rate(copilot_request_errors_total{status=~"5.."}[5m]))
+            / clamp_min(sum(rate(copilot_requests_total[5m])), 1e-9) > 0.05
+        for: 5m
+        labels: {severity: critical}
+        annotations:
+          summary: "More than 5 % of API requests fail with a server error"
+
+      - alert: HighPredictionLatency
+        expr: |
+          histogram_quantile(0.95,
+            sum by (le) (rate(copilot_request_latency_seconds_bucket{endpoint="/predict"}[5m]))) > 1
+        for: 5m
+        labels: {severity: warning}
+        annotations:
+          summary: "p95 /predict latency above 1 s (measured baseline: 0.18 s)"
+
+  - name: copilot-model
+    rules:
+      - alert: ManyLowConfidencePredictions
+        expr: |
+          sum(rate(copilot_needs_review_total[30m]))
+            / clamp_min(sum(rate(copilot_predictions_total{task="queue"}[30m])), 1e-9) > 0.5
+        for: 15m
+        labels: {severity: warning}
+        annotations:
+          summary: "Over half of the predictions fall below the review threshold (0.70)"
+
+      - alert: DataDriftDetected
+        expr: copilot_data_drift_detected == 1 and on() copilot_drift_live_rows >= 200
+        labels: {severity: warning}
+        annotations:
+          summary: "Evidently flags data drift on at least 200 live tickets: retraining recommended"
+
+      - alert: LiveAccuracyDrop
+        expr: copilot_live_accuracy < 0.70 and on() copilot_live_reviewed_tickets >= 50
+        for: 10m
+        labels: {severity: critical}
+        annotations:
+          summary: "Accuracy measured from agent corrections fell below 0.70 for {{ $labels.task }}"
+
+      - alert: ChampionBelowQualityGate
+        expr: copilot_model_test_macro_f1 < 0.70 or copilot_model_novel_macro_f1 < 0.40
+        labels: {severity: critical}
+        annotations:
+          summary: "The served {{ $labels.task }} model is below the promotion gates"

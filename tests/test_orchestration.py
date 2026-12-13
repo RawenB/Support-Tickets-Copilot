@@ -100,3 +100,67 @@ def test_drift_on_a_large_sample_alerts(fake_tasks):
     report = flows.drift_monitor(auto_retrain=False)
     assert report["action"] == "alert"
     assert calls["repro"] == [], "alert only: retraining is not started without auto_retrain"
+
+
+# --------------------------------------------------------------------------- new data + CT
+
+GOOD_BATCH = "subject,body,queue,priority,language\nVPN down,Cannot connect since 9am,it_support,high,en\n"
+
+
+@pytest.fixture()
+def data_dirs(tmp_path, monkeypatch, fake_tasks):
+    calls, state = fake_tasks
+    incoming, batches = tmp_path / "incoming", tmp_path / "batches"
+    incoming.mkdir()
+    monkeypatch.setattr(flows, "INCOMING_DIR", incoming)
+    monkeypatch.setattr(flows, "BATCHES_DIR", batches)
+    monkeypatch.setattr(flows, "CT_STATE", tmp_path / "ct_state.json")
+    monkeypatch.setattr(flows, "CT_DECISION", tmp_path / "ct_decision.json")
+    monkeypatch.setattr(flows, "_dvc", lambda *args, **kw: calls.setdefault("dvc", []).append(args))
+    trained = []
+    monkeypatch.setattr(flows, "training_pipeline", lambda **kw: trained.append(kw) or {"ok": True})
+    return incoming, batches, calls, trained
+
+
+def test_ingest_accepts_valid_and_rejects_invalid_batches(data_dirs):
+    incoming, batches, calls, trained = data_dirs
+    (incoming / "good.csv").write_text(GOOD_BATCH)
+    (incoming / "bad.csv").write_text("subject,body\nhello,world\n")
+    summary = flows.ingest_new_data()
+    assert [r["file"] for r in summary["accepted"]] == ["good.csv"]
+    assert "missing columns" in summary["rejected"][0]["problems"][0]
+    assert len(list(batches.glob("*_good.csv"))) == 1
+    assert (incoming / "rejected" / "bad.csv.reasons.json").exists()
+    assert calls["dvc"] == [("add", "data/raw/batches")], "accepted data is versioned"
+    assert len(trained) == 1, "new data starts a training run"
+
+
+def test_ingest_with_nothing_new_does_nothing(data_dirs):
+    _, _, calls, trained = data_dirs
+    assert flows.ingest_new_data()["accepted"] == [] and trained == [] and "dvc" not in calls
+
+
+def test_ct_routes_new_data_to_ingestion(data_dirs, monkeypatch):
+    incoming, _, _, trained = data_dirs
+    (incoming / "good.csv").write_text(GOOD_BATCH)
+    decision = flows.continuous_training()
+    assert decision["triggers"]["new_data"] and decision["action"] == "ingest-new-data"
+    assert len(trained) == 1
+
+
+def test_ct_drift_without_new_labels_only_alerts(data_dirs, monkeypatch):
+    _, _, _, trained = data_dirs
+    monkeypatch.setattr(flows, "drift_check",
+                        lambda: {"dataset_drift": True, "n_current": 500, "share_of_drifted_columns": 1.0})
+    monkeypatch.setattr(flows, "_new_corrections_since", lambda since: 0)
+    decision = flows.continuous_training()
+    assert decision["triggers"]["drift"] and decision["action"].startswith("alert")
+    assert trained == []
+
+
+def test_ct_enough_corrections_trigger_feedback_retrain(data_dirs, monkeypatch):
+    monkeypatch.setattr(flows, "_new_corrections_since", lambda since: 80)
+    ran = []
+    monkeypatch.setattr(flows, "feedback_retrain_flow", lambda **kw: ran.append(1) or {"tasks": {}})
+    decision = flows.continuous_training()
+    assert decision["action"] == "feedback-retrain" and ran == [1]

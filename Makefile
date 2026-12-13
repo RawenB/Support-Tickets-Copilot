@@ -7,13 +7,23 @@ VERSION ?=
         retrain promote rollback gate repro status metrics params plots compare push pull release \
         mlflow-ui mlflow-smoke app demo api user users reclassify outbox docker-build docker-up test lint \
         pipeline pipeline-push drift-monitor feedback-retrain orchestrate prefect-ui \
-        docker-build-pipeline docker-mlops docker-pipeline
+        docker-build-pipeline docker-mlops docker-pipeline \
+        from-scratch download cv ingest-new-data ct ct-dry-run notebooks \
+        deploy-staging deploy-prod deploy-rollback monitoring-up monitoring-down
 
 setup:
 	$(PYTHON) -m pip install -r requirements.txt
 	$(PYTHON) -m pip install -e .
 
 # ---- pipeline (DVC is the single entry point; every stage is cached and reproducible)
+download:         ## raw corpus from Hugging Face, md5-checked against the DVC-tracked version
+	$(PYTHON) scripts/download_hf_dataset.py
+
+from-scratch:     ## rebuild everything with no cache and no DVC remote: download -> every stage -> gates
+	$(PYTHON) scripts/download_hf_dataset.py
+	dvc repro --force
+	$(PYTHON) scripts/check_model_gate.py
+
 repro:            ## run every stale stage
 	dvc repro
 
@@ -60,6 +70,15 @@ drift-monitor:    ## drift check; alerts only on a large enough live sample
 feedback-retrain: ## retrain on agent corrections, then the promotion gates
 	$(PYTHON) -m copilot.orchestration.flows feedback
 
+ingest-new-data:  ## validate CSV batches dropped in data/incoming/, version them, retrain
+	$(PYTHON) -m copilot.orchestration.flows ingest
+
+ct:               ## continuous training: retrain if new data / corrections / degradation
+	$(PYTHON) -m copilot.orchestration.flows ct
+
+ct-dry-run:       ## show which CT trigger would fire, run nothing
+	$(PYTHON) -m copilot.orchestration.flows ct --dry-run
+
 prefect-ui:       ## Prefect UI on http://127.0.0.1:4200 (run history, logs, schedules)
 	prefect server start
 
@@ -67,6 +86,13 @@ orchestrate:      ## long-running scheduler: weekly retrain, daily drift (needs 
 	PREFECT_API_URL=http://127.0.0.1:4200/api $(PYTHON) -m copilot.orchestration.serve
 
 # ---- experiment comparison
+cv:               ## 5-fold stratified cross-validation of the production recipe (logged to MLflow)
+	$(PYTHON) -m copilot.models.cross_validate --task queue
+	$(PYTHON) -m copilot.models.cross_validate --task priority
+
+notebooks:        ## re-execute the notebooks in place so their outputs are current
+	jupyter nbconvert --to notebook --execute --inplace notebooks/*.ipynb
+
 status:
 	dvc status
 
@@ -143,6 +169,22 @@ docker-mlops:     ## + MLflow :5001, Prefect :4200 and the scheduler
 
 docker-pipeline:  ## one orchestrated training run in a container
 	docker compose --profile mlops run --rm pipeline
+
+# ---- environments (scripts/deploy.sh: health check + automatic rollback; deploy/<env>.env)
+deploy-staging:   ## make deploy-staging [IMAGE=ghcr.io/<owner>/support-copilot:staging]
+	scripts/deploy.sh staging $(IMAGE)
+
+deploy-prod:      ## make deploy-prod [IMAGE=...]: prod on :8501/:8000 with Prometheus + Grafana
+	scripts/deploy.sh prod $(IMAGE)
+
+deploy-rollback:  ## make deploy-rollback ENV=prod -> the previously deployed image
+	scripts/deploy.sh $(ENV) --rollback
+
+monitoring-up:    ## Prometheus :9090 + Grafana :3000 next to the local compose stack
+	docker compose --profile monitoring up -d
+
+monitoring-down:
+	docker compose --profile monitoring stop prometheus grafana
 
 demo:
 	COPILOT_DEMO_MODE=1 streamlit run app/streamlit_app.py

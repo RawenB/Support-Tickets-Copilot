@@ -1,9 +1,9 @@
 name: Docker
 
 # Build both image targets on every push and PR, so a broken Dockerfile or dependency pin
-# fails before merge. On a release tag (v*) also publish them to GitHub Container Registry:
-#   ghcr.io/<owner>/support-copilot:<tag>            (serve: app + API)
+# fails before merge. On a release tag (v*) also publish the pipeline image:
 #   ghcr.io/<owner>/support-copilot-pipeline:<tag>   (DVC + Prefect + MLflow)
+# The serve image (app + API) is smoke-tested, published and deployed by cd.yml.
 
 on:
   push:
@@ -29,9 +29,9 @@ jobs:
       - uses: actions/checkout@v5
       - uses: docker/setup-buildx-action@v3
       - name: Compose file is valid
-        run: touch .env && mkdir -p ../support-copilot-dvc-store && docker compose --profile mlops config --quiet
+        run: touch .env && mkdir -p ../support-copilot-dvc-store && docker compose --profile mlops --profile monitoring config --quiet
       - name: Log in to GHCR
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: startsWith(github.ref, 'refs/tags/v') && matrix.target == 'pipeline'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -51,7 +51,7 @@ jobs:
         with:
           context: .
           target: ${{ matrix.target }}
-          push: ${{ startsWith(github.ref, 'refs/tags/v') }}
+          push: ${{ startsWith(github.ref, 'refs/tags/v') && matrix.target == 'pipeline' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
           cache-from: type=gha,scope=${{ matrix.target }}

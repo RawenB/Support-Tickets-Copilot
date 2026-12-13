@@ -18,12 +18,22 @@ Three flows, each runnable from the command line or on a schedule (``copilot.orc
     Retrains on human corrections from the inbox, then sends each result through the same
     promotion gates.
 
+``ingest-new-data``
+    Validates CSV batches dropped in data/incoming/, versions the accepted ones with DVC
+    (data/raw/batches) and retrains through the gates.
+
+``continuous-training``
+    Daily CT decision: new data, new agent corrections, drift or a live-accuracy drop ->
+    which retraining to run (or an alert), written to reports/ct_decision.json.
+
 Examples::
 
     python -m copilot.orchestration.flows training                 # full lifecycle
     python -m copilot.orchestration.flows training --no-promote    # train + gate only
     python -m copilot.orchestration.flows drift --auto-retrain
     python -m copilot.orchestration.flows feedback --task queue
+    python -m copilot.orchestration.flows ingest
+    python -m copilot.orchestration.flows ct --dry-run
 """
 
 from __future__ import annotations
@@ -268,6 +278,156 @@ def feedback_retrain_flow(tasks: tuple[str, ...] = TASKS, promote_models: bool =
     return results
 
 
+# --------------------------------------------------------------------------- new data + CT
+
+INCOMING_DIR = PROJECT_ROOT / "data" / "incoming"
+BATCHES_DIR = PROJECT_ROOT / "data" / "raw" / "batches"
+CT_STATE = REPORTS_DIR / "ct_state.json"
+CT_DECISION = REPORTS_DIR / "ct_decision.json"
+
+
+@task(name="validate-batch", cache_policy=NO_CACHE, task_run_name="validate {path.name}")
+def validate_batch(path: Path) -> dict[str, Any]:
+    """Schema and content checks on one incoming CSV, before it may enter the corpus."""
+    import pandas as pd
+
+    from copilot.data.pipeline import PRIORITY_MAP, REQUIRED_COLUMNS
+
+    problems: list[str] = []
+    try:
+        frame = pd.read_csv(path)
+    except Exception as error:  # unreadable file
+        return {"file": path.name, "rows": 0, "passed": False, "problems": [f"unreadable: {error}"]}
+    missing = [c for c in REQUIRED_COLUMNS if c not in frame.columns]
+    if missing:
+        problems.append(f"missing columns: {missing}")
+    elif frame.empty:
+        problems.append("no rows")
+    else:
+        if frame["body"].fillna("").astype(str).str.strip().eq("").any():
+            problems.append("blank body")
+        if frame["queue"].fillna("").astype(str).str.strip().eq("").any():
+            problems.append("blank queue label")
+        priorities = frame["priority"].fillna("").astype(str).str.strip().str.lower()
+        unknown = sorted(set(priorities) - set(PRIORITY_MAP))
+        if unknown:
+            problems.append(f"unknown priority values: {unknown}")
+    return {"file": path.name, "rows": int(len(frame)), "passed": not problems, "problems": problems}
+
+
+@flow(name="ingest-new-data", log_prints=True)
+def ingest_new_data(retrain: bool = True) -> dict[str, Any]:
+    """Land new labelled batches: validate -> version with DVC -> retrain through the gates.
+
+    Drop CSV files in data/incoming/. Valid ones move to data/raw/batches/ (a DVC-tracked
+    folder the `ingest` stage reads); invalid ones move to data/incoming/rejected/ with the
+    reasons beside them.
+    """
+    logger = get_run_logger()
+    files = sorted(INCOMING_DIR.glob("*.csv")) if INCOMING_DIR.exists() else []
+    summary: dict[str, Any] = {"flow": "ingest-new-data", "accepted": [], "rejected": []}
+    if not files:
+        logger.info("No new batch in %s", INCOMING_DIR)
+        _publish(summary, write_summary=False)
+        return summary
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+    for path in files:
+        result = validate_batch(path)
+        if result["passed"]:
+            BATCHES_DIR.mkdir(parents=True, exist_ok=True)
+            path.rename(BATCHES_DIR / f"{stamp}_{path.name}")
+            summary["accepted"].append(result)
+        else:
+            rejected = INCOMING_DIR / "rejected"
+            rejected.mkdir(parents=True, exist_ok=True)
+            path.rename(rejected / path.name)
+            (rejected / f"{path.name}.reasons.json").write_text(json.dumps(result, indent=2),
+                                                                  encoding="utf-8")
+            logger.warning("Rejected %s: %s", path.name, "; ".join(result["problems"]))
+            summary["rejected"].append(result)
+    if summary["accepted"]:
+        _dvc("add", "data/raw/batches")  # new data version; commit the .dvc file to pin it
+        if retrain:
+            summary["training"] = training_pipeline(pull=False)
+    _publish(summary, write_summary=False)
+    return summary
+
+
+def _new_corrections_since(since: str | None) -> int:
+    import sqlite3
+
+    from copilot.db import repository
+
+    if not repository.DB_PATH.exists():
+        return 0
+    query = "SELECT COUNT(*) FROM corrections" + (" WHERE created_at > ?" if since else "")
+    with sqlite3.connect(str(repository.DB_PATH), timeout=5.0) as connection:
+        return int(connection.execute(query, (since,) if since else ()).fetchone()[0])
+
+
+@flow(name="continuous-training", log_prints=True)
+def continuous_training(execute: bool = True) -> dict[str, Any]:
+    """Daily CT check. Decides whether to retrain, and on what.
+
+    - new data in data/incoming/            -> ingest-new-data (validate, version, retrain)
+    - enough new agent corrections          -> feedback-retrain
+    - drift or live-accuracy drop (trusted) -> feedback-retrain when new labels exist,
+                                               otherwise an alert: retraining on the same
+                                               data cannot fix drift, it needs new labels
+    Every retrain ends in the same promotion gates. The decision goes to reports/ct_decision.json.
+    """
+    import yaml
+
+    from copilot.monitoring.live_metrics import live_accuracy
+
+    logger = get_run_logger()
+    params = yaml.safe_load((PROJECT_ROOT / "params.yaml").read_text(encoding="utf-8")) or {}
+    cfg = params.get("ct", {})
+    state = json.loads(CT_STATE.read_text(encoding="utf-8")) if CT_STATE.exists() else {}
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+    drift = drift_check()
+    live = live_accuracy()
+    new_files = sorted(p.name for p in INCOMING_DIR.glob("*.csv")) if INCOMING_DIR.exists() else []
+    new_corrections = _new_corrections_since(state.get("last_check"))
+    accuracies = [v for v in (live.get("queue_accuracy"), live.get("priority_accuracy")) if v is not None]
+
+    triggers = {
+        "new_data": bool(new_files),
+        "new_corrections": new_corrections >= int(cfg.get("min_new_corrections", 50)),
+        "drift": bool(drift.get("dataset_drift"))
+        and (drift.get("n_current") or 0) >= int(cfg.get("min_drift_rows", 200)),
+        "accuracy_drop": live["n_reviewed"] >= int(cfg.get("min_reviewed", 50))
+        and bool(accuracies) and min(accuracies) < float(cfg.get("live_accuracy_floor", 0.70)),
+    }
+    if triggers["new_data"]:
+        action = "ingest-new-data"
+    elif triggers["new_corrections"] or ((triggers["drift"] or triggers["accuracy_drop"]) and new_corrections):
+        action = "feedback-retrain"
+    elif triggers["drift"] or triggers["accuracy_drop"]:
+        action = "alert: degradation without new labels"
+    else:
+        action = "none"
+    decision = {
+        "flow": "continuous-training", "checked_at": now, "triggers": triggers, "action": action,
+        "evidence": {"incoming_files": new_files, "new_corrections": new_corrections,
+                     "drift": drift, "live": live},
+    }
+    logger.info("CT triggers %s -> %s", {k for k, v in triggers.items() if v} or "{}", action)
+    if execute and action == "ingest-new-data":
+        decision["result"] = ingest_new_data()
+    elif execute and action == "feedback-retrain":
+        decision["result"] = feedback_retrain_flow()
+    elif action.startswith("alert"):
+        logger.warning("Model degradation detected but no new labels to retrain on")
+    REPORTS_DIR.mkdir(parents=True, exist_ok=True)
+    CT_DECISION.write_text(json.dumps(decision, indent=2, default=str), encoding="utf-8")
+    CT_STATE.write_text(json.dumps({"last_check": now}, indent=2), encoding="utf-8")
+    _publish({"flow": "continuous-training", "drift": drift,
+              "promotions": [], "ct": decision}, write_summary=False)
+    return decision
+
+
 # --------------------------------------------------------------------------- reporting
 
 
@@ -291,6 +451,13 @@ def _publish(summary: dict[str, Any], *, write_summary: bool = True) -> None:
         else:
             lines.append(f"- {p['task']}: v{p['version']} "
                          f"{'promoted' if p['promoted'] else 'rejected: ' + '; '.join(p['reasons'])}")
+    if summary.get("ct"):
+        ct = summary["ct"]
+        fired = [name for name, on in ct["triggers"].items() if on] or ["none"]
+        lines.append(f"**CT triggers:** {', '.join(fired)} -> **{ct['action']}**")
+        lines.append("")
+    if summary.get("accepted") is not None:
+        lines.append(f"Batches accepted: {len(summary['accepted'])}, rejected: {len(summary['rejected'])}")
     drift = summary.get("drift") or (summary if "dataset_drift" in summary else None)
     if drift:
         lines.append(f"- drift: {drift.get('dataset_drift')} on {drift.get('n_current')} live tickets "
@@ -317,6 +484,10 @@ def main(argv: list[str] | None = None) -> int:
     d = sub.add_parser("drift", help="drift monitor")
     d.add_argument("--auto-retrain", action="store_true")
     d.add_argument("--min-current-rows", type=int, default=200)
+    i = sub.add_parser("ingest", help="validate and land new data in data/incoming/, then retrain")
+    i.add_argument("--no-retrain", action="store_true", help="version the data, do not train")
+    c = sub.add_parser("ct", help="continuous-training check (triggers -> action)")
+    c.add_argument("--dry-run", action="store_true", help="decide, but do not retrain")
     f = sub.add_parser("feedback", help="retrain on human corrections")
     f.add_argument("--task", choices=TASKS, action="append")
     f.add_argument("--no-promote", action="store_true")
@@ -329,6 +500,10 @@ def main(argv: list[str] | None = None) -> int:
     elif args.flow == "drift":
         state = drift_monitor(auto_retrain=args.auto_retrain,
                               min_current_rows=args.min_current_rows, return_state=True)
+    elif args.flow == "ingest":
+        state = ingest_new_data(retrain=not args.no_retrain, return_state=True)
+    elif args.flow == "ct":
+        state = continuous_training(execute=not args.dry_run, return_state=True)
     else:
         state = feedback_retrain_flow(tasks=tuple(args.task or TASKS),
                                       promote_models=not args.no_promote, return_state=True)

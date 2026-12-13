@@ -3,6 +3,7 @@ stages:
     cmd: python -m copilot.data.pipeline ingest
     deps:
       - data/raw/customer-support-tickets.csv
+      - data/raw/batches          # new labelled data landed by the ingest-new-data flow
       - src/copilot/data/pipeline.py
     outs:
       - data/interim/ingested.parquet
@@ -94,6 +95,28 @@ stages:
             cache: false
             x: epoch
             y: val_macro_f1
+
+  cross_validate:
+    # 5-fold stratified CV of the champion recipe on train+val (test untouched); MLflow
+    # experiment "support-copilot-cv". Shows how stable the selected model's score is.
+    foreach: [queue, priority]
+    do:
+      cmd: python -m copilot.models.cross_validate --task ${item} --folds 5
+      deps:
+        - data/splits/train.csv
+        - data/splits/val.csv
+        - reports/metrics_${item}.json      # the champion's blend weights
+        - src/copilot/models/cross_validate.py
+        - src/copilot/models/knn.py
+        - src/copilot/models/blend.py
+      params:
+        - seed
+        - eval
+        - configs/train_${item}.yaml:
+            - train
+      metrics:
+        - reports/cv_${item}.json:
+            cache: false
 
   evaluate:
     cmd: python -m copilot.models.evaluate

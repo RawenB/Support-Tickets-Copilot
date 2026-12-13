@@ -59,7 +59,7 @@ COPY --chown=copilot:copilot app ./app
 COPY --chown=copilot:copilot .streamlit ./.streamlit
 COPY --chown=copilot:copilot data/faq ./data/faq
 COPY --chown=copilot:copilot docker/entrypoint.sh /usr/local/bin/entrypoint
-RUN chmod +x /usr/local/bin/entrypoint && mkdir -p /srv/data/db /srv/models /srv/reports && chown -R copilot:copilot /srv
+RUN chmod +x /usr/local/bin/entrypoint && mkdir -p /srv/data/db /srv/models /srv/reports /srv/logs && chown -R copilot:copilot /srv
 
 USER copilot
 EXPOSE 8501 8000

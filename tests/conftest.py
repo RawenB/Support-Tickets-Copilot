@@ -30,6 +30,14 @@ def tmp_db(tmp_path, monkeypatch):
     return db_file
 
 
+@pytest.fixture(autouse=True)
+def tmp_prediction_log(tmp_path, monkeypatch):
+    """Structured prediction logs go to a temp file, never logs/predictions.jsonl."""
+    path = tmp_path / "predictions.jsonl"
+    monkeypatch.setenv("COPILOT_PREDICTION_LOG", str(path))
+    return path
+
+
 @pytest.fixture()
 def make_ticket(tmp_db):
     from copilot.db.repository import upsert_ticket
