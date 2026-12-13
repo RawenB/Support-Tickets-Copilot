@@ -23,5 +23,7 @@ jobs:
         run: ruff check .
       - name: DVC pipeline definition is valid
         run: dvc dag
+      - name: Orchestration flows import and build their schedules
+        run: python -c "from copilot.orchestration import serve, flows; print('flows ok')"
       - name: Test
         run: pytest -q

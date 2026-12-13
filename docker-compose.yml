@@ -1,10 +1,39 @@
-# docker compose up --build
-#   app -> http://localhost:8501   api -> http://localhost:8000/docs
+# Support Copilot: product services + MLOps services.
+#
+#   docker compose up --build                     app :8501, api :8000
+#   docker compose --profile mlops up --build     + MLflow :5001, Prefect :4200, scheduler
+#   docker compose run --rm pipeline              one orchestrated training run, then exit
+#
 # Prerequisites: `dvc pull` (models/, data/faq_index/) and a .env file with
 # COPILOT_API_KEY (and optionally SMTP_* for email delivery).
+#
+# The MLOps services mount the project at the SAME absolute path as on the host (${PWD}):
+# DVC needs the git repository, and MLflow stores artifact locations as absolute paths,
+# so runs logged on the host and in a container resolve to the same files.
+
+x-pipeline: &pipeline
+  image: support-copilot-pipeline:latest
+  build:
+    context: .
+    target: pipeline
+  working_dir: ${PWD}
+  volumes:
+    - type: bind
+      source: .
+      target: ${PWD}
+    - type: bind              # DVC remote (.dvc/config: ../../support-copilot-dvc-store)
+      source: ../support-copilot-dvc-store
+      target: /support-copilot-dvc-store
+  environment:
+    PYTHONPATH: ${PWD}/src:${PWD}
+    PREFECT_API_URL: http://prefect:4200/api
+
 services:
+  # ------------------------------------------------------------------ product
   app:
-    build: .
+    build:
+      context: .
+      target: serve
     image: support-copilot:latest
     command: app
     ports: ["8501:8501"]
@@ -33,5 +62,48 @@ services:
       COPILOT_DB_PATH: /srv/data/db/support_copilot.db
     restart: unless-stopped
 
+  # ------------------------------------------------------------------ MLOps (profile: mlops)
+  mlflow:
+    <<: *pipeline
+    profiles: ["mlops"]
+    command: >-
+      mlflow server
+      --backend-store-uri "sqlite:///${PWD}/mlflow.db"
+      --default-artifact-root "${PWD}/mlartifacts"
+      --host 0.0.0.0 --port 5000
+    ports: ["5001:5000"]          # host 5000 is AirPlay on macOS
+
+  prefect:
+    image: support-copilot-pipeline:latest
+    profiles: ["mlops"]
+    command: prefect server start --host 0.0.0.0 --port 4200
+    ports: ["4200:4200"]
+    environment:
+      PREFECT_HOME: /home/copilot/.prefect
+    volumes:
+      - prefect-home:/home/copilot/.prefect
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4200/api/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  orchestrator:                 # runs the schedules in copilot/orchestration/serve.py
+    <<: *pipeline
+    profiles: ["mlops"]
+    command: python -m copilot.orchestration.serve
+    depends_on:
+      prefect: {condition: service_healthy}
+    restart: unless-stopped
+
+  pipeline:                     # one-shot: docker compose run --rm pipeline [training --push]
+    <<: *pipeline
+    profiles: ["mlops"]
+    entrypoint: ["python", "-m", "copilot.orchestration.flows"]
+    command: ["training", "--no-pull"]
+    depends_on:
+      prefect: {condition: service_healthy}
+
 volumes:
   copilot-db:
+  prefect-home:
