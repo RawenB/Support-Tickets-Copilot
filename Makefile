@@ -4,7 +4,7 @@ BASE ?= main
 VERSION ?=
 
 .PHONY: setup data validate train train-queue train-priority train-fast evaluate rag stream drift \
-        retrain promote rollback gate repro status metrics params plots push pull release \
+        retrain promote rollback gate repro status metrics params plots compare push pull release \
         mlflow-ui mlflow-smoke app demo api user users reclassify outbox docker-build docker-up test lint \
         pipeline pipeline-push drift-monitor feedback-retrain orchestrate prefect-ui \
         docker-build-pipeline docker-mlops docker-pipeline
@@ -72,6 +72,9 @@ status:
 
 metrics:          ## metric deltas vs. $(BASE)
 	dvc metrics diff $(BASE) --all
+
+compare:          ## headline metrics vs. $(BASE), e.g. make compare BASE=v0.1.0
+	@dvc metrics diff $(BASE) --targets reports/metrics_queue.json reports/metrics_priority.json 2>/dev/null | grep -wE "Path|macro_f1|novel_macro_f1|accuracy"
 
 params:           ## hyper-parameter deltas vs. $(BASE)
 	dvc params diff $(BASE)
