@@ -24,7 +24,12 @@ incident:
   min_samples: 5
   window_minutes: 60
   baseline_window: 7
-  replay_rate_seconds: 3
+  replay_rate_seconds: 3     # live app demo only; the DVC replay runs without delay
+  eval_sample: 500           # test tickets replayed by the DVC simulate_stream stage
+  eval_interval_minutes: 10  # mean gap between replayed tickets (Poisson arrivals)
+  eval_spikes:               # labelled incidents injected into the replay (ground truth)
+    - {queue: technical_support, count: 25}
+    - {queue: billing_and_payments, count: 12}
 mlflow:
   tracking_uri: sqlite:///mlflow.db
   artifact_root: ./mlartifacts

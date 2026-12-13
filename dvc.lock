@@ -423,3 +423,74 @@ stages:
       hash: md5
       md5: f2ef7c15b0c5b5476e31cb27cde60d1a
       size: 11228
+  simulate_stream:
+    cmd: python -m copilot.incidents.simulate_stream --rate 0 --sample 500
+    deps:
+    - path: data/splits/test.csv
+      hash: md5
+      md5: 6135b58970129cbf3f029eb81508309e
+      size: 4677171
+    - path: models/priority_model
+      hash: md5
+      md5: 8dbd58d2e68d68074be3be66f50810c6.dir
+      size: 221413325
+      nfiles: 3
+    - path: models/queue_model
+      hash: md5
+      md5: ebea4e2d04cc0ac32fbe7612e9b39992.dir
+      size: 279788462
+      nfiles: 3
+    - path: src/copilot/incidents/simulate_stream.py
+      hash: md5
+      md5: 97dbf21a7c0c346f418b5041589c8b26
+      size: 16877
+    params:
+      params.yaml:
+        incident.eval_interval_minutes: 10
+        incident.eval_sample: 500
+        incident.eval_spikes:
+        - queue: technical_support
+          count: 25
+        - queue: billing_and_payments
+          count: 12
+        seed: 42
+    outs:
+    - path: data/interim/incident_stream.csv
+      hash: md5
+      md5: 5ee261fb15b7cc9a819e6c6b17260af9
+      size: 90063
+    - path: reports/incident_stream_metrics.json
+      hash: md5
+      md5: f3d16197cad31f151a126d13ed28c9ba
+      size: 439
+    - path: reports/stream_eval.json
+      hash: md5
+      md5: 49afa3c9a257af64e6ded0ae664f5826
+      size: 2024
+  incident_eval:
+    cmd: python -m copilot.incidents.detector
+    deps:
+    - path: data/interim/incident_stream.csv
+      hash: md5
+      md5: 5ee261fb15b7cc9a819e6c6b17260af9
+      size: 90063
+    params:
+      params.yaml:
+        incident:
+          eps: 0.3
+          min_samples: 5
+          window_minutes: 60
+          baseline_window: 7
+          replay_rate_seconds: 3
+          eval_sample: 500
+          eval_interval_minutes: 10
+          eval_spikes:
+          - queue: technical_support
+            count: 25
+          - queue: billing_and_payments
+            count: 12
+    outs:
+    - path: reports/incident_metrics.json
+      hash: md5
+      md5: 7b8a66f07b7f5f0dd0dd1ef289a1249a
+      size: 4163

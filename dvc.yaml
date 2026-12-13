@@ -131,13 +131,25 @@ stages:
           cache: false
 
   simulate_stream:
-    cmd: python -m copilot.incidents.simulate_stream
+    # Offline replay of the first ${incident.eval_sample} test tickets through the champions into a
+    # sandbox SQLite file (never the product database, no delay between tickets).
+    cmd: python -m copilot.incidents.simulate_stream --rate 0 --sample ${incident.eval_sample}
     deps:
-      - data/processed/deduped.parquet
+      - data/splits/test.csv
+      - models/queue_model
+      - models/priority_model
+      - src/copilot/incidents/simulate_stream.py
+    params:
+      - seed
+      - incident.eval_sample
+      - incident.eval_interval_minutes
+      - incident.eval_spikes
     outs:
       - data/interim/incident_stream.csv
     metrics:
       - reports/incident_stream_metrics.json:
+          cache: false
+      - reports/stream_eval.json:
           cache: false
 
   incident_eval:
