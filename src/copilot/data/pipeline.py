@@ -17,6 +17,8 @@ from copilot.data.text import build_text
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 RAW_PATH = PROJECT_ROOT / "data" / "raw" / "customer-support-tickets.csv"
+# Validated batches of new labelled tickets, landed by the `ingest-new-data` Prefect flow.
+BATCHES_DIR = PROJECT_ROOT / "data" / "raw" / "batches"
 INTERIM_PATH = PROJECT_ROOT / "data" / "interim" / "ingested.parquet"
 CLEANED_PATH = PROJECT_ROOT / "data" / "processed" / "cleaned.parquet"
 DEDUPED_PATH = PROJECT_ROOT / "data" / "processed" / "deduped.parquet"
@@ -78,6 +80,9 @@ def ingest() -> pd.DataFrame:
     missing = [column for column in REQUIRED_COLUMNS if column not in frame.columns]
     if missing:
         raise ValueError(f"Raw data is missing required columns: {missing}")
+    batches = sorted(BATCHES_DIR.glob("*.csv")) if BATCHES_DIR.exists() else []
+    if batches:  # appended after the base corpus, so dedupe keeps the original on a repeat
+        frame = pd.concat([frame, *(pd.read_csv(path) for path in batches)], ignore_index=True)
     _write_parquet(frame, INTERIM_PATH)
     return frame
 

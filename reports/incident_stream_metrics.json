@@ -1,0 +1,21 @@
+{
+  "n_events": 537,
+  "n_spikes": 2,
+  "queue_counts": {
+    "technical_support": 180,
+    "product_support": 103,
+    "customer_service": 75,
+    "it_support": 60,
+    "billing_and_payments": 50,
+    "returns_and_exchanges": 22,
+    "service_outages_and_maintenance": 19,
+    "sales_and_pre_sales": 17,
+    "human_resources": 6,
+    "general_inquiry": 5
+  },
+  "priority_counts": {
+    "medium": 228,
+    "high": 214,
+    "low": 95
+  }
+}

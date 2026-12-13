@@ -1,0 +1,137 @@
+name: CD
+
+# Continuous delivery of the serving image, through two environments.
+#
+#   any push / PR   build the serve image, smoke-test the container (no publish)
+#   push to main    publish ghcr.io/<owner>/support-copilot:staging (+ :sha-<commit>)
+#                   -> deploy to the "staging" environment
+#   tag v*          publish :prod and :<tag> -> deploy to "production" (manual approval,
+#                   configured on the environment in Settings -> Environments)
+#
+# Deploy jobs run scripts/deploy.sh (health check + automatic rollback) on the deployment
+# host, a self-hosted runner labelled `copilot-host`. They run only when the repository
+# variable DEPLOY_ENABLED is "true", so the workflow stays green without a host.
+# Setup: docs/DEPLOYMENT.md.
+
+on:
+  push:
+    branches: ["**"]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-smoke-test:
+    runs-on: ubuntu-22.04
+    outputs:
+      image: ${{ steps.name.outputs.image }}
+      release: ${{ steps.name.outputs.release }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Image name and release channel
+        id: name
+        run: |
+          echo "image=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/support-copilot" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "release=prod" >> "$GITHUB_OUTPUT"
+          elif [[ "$GITHUB_REF" == refs/heads/main ]]; then echo "release=staging" >> "$GITHUB_OUTPUT"
+          else echo "release=none" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Build the serve image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: serve
+          load: true
+          tags: support-copilot:ci
+          cache-from: type=gha,scope=serve
+          cache-to: type=gha,mode=max,scope=serve
+
+      - name: Smoke test the container
+        run: |
+          docker run -d --name smoke -p 8000:8000 \
+            -e COPILOT_API_KEY=ci-smoke-key -e COPILOT_ENV=ci -e COPILOT_SKIP_WARMUP=1 \
+            support-copilot:ci api
+          for _ in $(seq 1 30); do curl -fsS localhost:8000/health && break; sleep 2; done
+          echo
+          curl -fsS localhost:8000/health | grep -q '"environment":"ci"'
+          curl -fsS -o /dev/null localhost:8000/docs                       # Swagger UI
+          curl -fsS localhost:8000/openapi.json | grep -q '"/predict"'     # OpenAPI schema
+          # auth is enforced
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8000/predict \
+                  -H 'Content-Type: application/json' -d '{"body":"x"}')" = 401
+          # no models in CI: a clean 503, logged and counted, not a crash
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST localhost:8000/predict \
+                  -H 'X-API-Key: ci-smoke-key' -H 'Content-Type: application/json' -d '{"body":"x"}')" = 503
+          curl -fsS localhost:8000/metrics | grep -q 'copilot_request_errors_total{endpoint="/predict",status="503"}'
+          docker logs smoke 2>&1 | grep -q '"event": "error"'
+          echo "smoke test passed"
+
+      - name: Container logs
+        if: always()
+        run: docker logs smoke 2>&1 | tail -40 || true
+
+      - name: Log in to GHCR
+        if: steps.name.outputs.release != 'none'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish
+        if: steps.name.outputs.release != 'none'
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          target: serve
+          push: true
+          tags: |
+            ${{ steps.name.outputs.image }}:${{ steps.name.outputs.release }}
+            ${{ steps.name.outputs.image }}:sha-${{ github.sha }}
+            ${{ startsWith(github.ref, 'refs/tags/v') && format('{0}:{1}', steps.name.outputs.image, github.ref_name) || '' }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=serve
+
+  deploy-staging:
+    needs: build-and-smoke-test
+    if: needs.build-and-smoke-test.outputs.release == 'staging' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: [self-hosted, copilot-host]
+    environment:
+      name: staging
+      url: http://localhost:18501
+    steps:
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Deploy (health check, automatic rollback)
+        working-directory: ${{ vars.DEPLOY_DIR }}
+        env:
+          COPILOT_API_KEY: ${{ secrets.COPILOT_API_KEY }}
+        run: scripts/deploy.sh staging "${{ needs.build-and-smoke-test.outputs.image }}:sha-${{ github.sha }}"
+
+  deploy-production:
+    needs: build-and-smoke-test
+    if: needs.build-and-smoke-test.outputs.release == 'prod' && vars.DEPLOY_ENABLED == 'true'
+    runs-on: [self-hosted, copilot-host]
+    environment:
+      name: production          # add required reviewers on this environment for approval
+      url: http://localhost:8501
+    steps:
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Deploy (health check, automatic rollback)
+        working-directory: ${{ vars.DEPLOY_DIR }}
+        env:
+          COPILOT_API_KEY: ${{ secrets.COPILOT_API_KEY }}
+        run: scripts/deploy.sh prod "${{ needs.build-and-smoke-test.outputs.image }}:${{ github.ref_name }}"

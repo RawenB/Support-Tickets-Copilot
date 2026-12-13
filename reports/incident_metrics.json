@@ -1,57 +1,170 @@
 {
-  "generated_at": "2026-11-05T09:28:47.367736+00:00",
-  "n_events": 15,
-  "n_clusters": 1,
-  "n_baseline_alerts": 1,
+  "generated_at": "2026-12-12T14:14:39.705072+00:00",
+  "n_events": 537,
+  "n_clusters": 3,
+  "n_baseline_alerts": 0,
   "detected_spike_ids": [
-    "SPIKE-A"
+    "SPIKE-1-technical_support",
+    "SPIKE-2-billing_and_payments"
   ],
   "labelled_spike_ids": [
-    "SPIKE-A"
+    "SPIKE-1-technical_support",
+    "SPIKE-2-billing_and_payments"
   ],
   "spike_precision": 1.0,
   "spike_recall": 1.0,
+  "cluster_precision": 0.6667,
+  "false_alarm_clusters": 1,
   "clusters": [
     {
       "queue": "technical_support",
-      "count": 12,
-      "start": "2026-11-05T06:28:41.696601+00:00",
-      "end": "2026-11-05T06:50:41.696601+00:00",
+      "count": 28,
+      "start": "2026-01-06T11:31:36.238928+00:00",
+      "end": "2026-01-06T11:53:35.202664+00:00",
       "ticket_ids": [
-        "T0",
-        "T1",
-        "T2",
-        "T3",
-        "T4",
-        "T5",
-        "T6",
-        "T7",
-        "T8",
-        "T9"
+        "TST-00173",
+        "TST-00174",
+        "TST-00175",
+        "SPIKE-1-technical_support-000",
+        "SPIKE-1-technical_support-001",
+        "SPIKE-1-technical_support-002",
+        "SPIKE-1-technical_support-003",
+        "SPIKE-1-technical_support-004",
+        "SPIKE-1-technical_support-005",
+        "SPIKE-1-technical_support-006"
       ],
       "spike_ids": [
-        "SPIKE-A"
+        "SPIKE-1-technical_support"
       ],
-      "high_priority": 5
+      "high_priority": 15
+    },
+    {
+      "queue": "billing_and_payments",
+      "count": 12,
+      "start": "2026-01-07T15:37:10.405327+00:00",
+      "end": "2026-01-07T15:42:10.405327+00:00",
+      "ticket_ids": [
+        "SPIKE-2-billing_and_payments-000",
+        "SPIKE-2-billing_and_payments-001",
+        "SPIKE-2-billing_and_payments-002",
+        "SPIKE-2-billing_and_payments-003",
+        "SPIKE-2-billing_and_payments-004",
+        "SPIKE-2-billing_and_payments-005",
+        "SPIKE-2-billing_and_payments-006",
+        "SPIKE-2-billing_and_payments-007",
+        "SPIKE-2-billing_and_payments-008",
+        "SPIKE-2-billing_and_payments-009"
+      ],
+      "spike_ids": [
+        "SPIKE-2-billing_and_payments"
+      ],
+      "high_priority": 2
+    },
+    {
+      "queue": "technical_support",
+      "count": 5,
+      "start": "2026-01-05T12:02:58.246709+00:00",
+      "end": "2026-01-05T12:31:16.466045+00:00",
+      "ticket_ids": [
+        "TST-00022",
+        "TST-00023",
+        "TST-00024",
+        "TST-00025",
+        "TST-00027"
+      ],
+      "spike_ids": [],
+      "high_priority": 4
     }
   ],
   "baseline": [
     {
-      "queue": "billing_and_payments",
-      "current_count": 2,
-      "baseline_mean": 1.0,
+      "queue": "service_outages_and_maintenance",
+      "current_count": 1,
+      "baseline_mean": 0.0,
       "baseline_std": 0.0,
-      "ratio": 2.0,
+      "ratio": 1.0,
       "z_score": 1.0,
-      "alert": true
+      "alert": false
+    },
+    {
+      "queue": "customer_service",
+      "current_count": 1,
+      "baseline_mean": 1.25,
+      "baseline_std": 0.433,
+      "ratio": 0.8,
+      "z_score": -0.25,
+      "alert": false
+    },
+    {
+      "queue": "product_support",
+      "current_count": 2,
+      "baseline_mean": 2.667,
+      "baseline_std": 0.943,
+      "ratio": 0.75,
+      "z_score": -0.667,
+      "alert": false
     },
     {
       "queue": "technical_support",
+      "current_count": 1,
+      "baseline_mean": 1.75,
+      "baseline_std": 1.299,
+      "ratio": 0.571,
+      "z_score": -0.577,
+      "alert": false
+    },
+    {
+      "queue": "billing_and_payments",
       "current_count": 0,
-      "baseline_mean": 12.0,
+      "baseline_mean": 1.0,
       "baseline_std": 0.0,
       "ratio": 0.0,
-      "z_score": -12.0,
+      "z_score": -1.0,
+      "alert": false
+    },
+    {
+      "queue": "general_inquiry",
+      "current_count": 0,
+      "baseline_mean": 0.0,
+      "baseline_std": 0.0,
+      "ratio": 0.0,
+      "z_score": 0.0,
+      "alert": false
+    },
+    {
+      "queue": "human_resources",
+      "current_count": 0,
+      "baseline_mean": 0.0,
+      "baseline_std": 0.0,
+      "ratio": 0.0,
+      "z_score": 0.0,
+      "alert": false
+    },
+    {
+      "queue": "it_support",
+      "current_count": 0,
+      "baseline_mean": 1.429,
+      "baseline_std": 0.728,
+      "ratio": 0.0,
+      "z_score": -1.429,
+      "alert": false
+    },
+    {
+      "queue": "returns_and_exchanges",
+      "current_count": 0,
+      "baseline_mean": 1.0,
+      "baseline_std": 0.577,
+      "ratio": 0.0,
+      "z_score": -1.0,
+      "alert": false
+    },
+    {
+      "queue": "sales_and_pre_sales",
+      "current_count": 0,
+      "baseline_mean": 0.0,
+      "baseline_std": 0.0,
+      "ratio": 0.0,
+      "z_score": 0.0,
       "alert": false
     }
   ]

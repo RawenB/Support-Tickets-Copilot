@@ -52,3 +52,17 @@ models/**/*.pt
 models/**/*.pth
 models/**/checkpoint-*/
 *.joblib
+
+# Local orchestration run summary (written by every Prefect run)
+reports/pipeline_run.json
+
+# CT bookkeeping and incoming data (data/incoming/ is a drop zone, not versioned)
+reports/ct_state.json
+reports/ct_decision.json
+data/incoming/
+
+# Deployment history written by scripts/deploy.sh
+deploy/history-*.log
+
+# Structured prediction/error logs written by the API
+logs/

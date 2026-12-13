@@ -1,0 +1,6 @@
+# Training + orchestration image (Dockerfile target `pipeline`): the serving stack plus the
+# MLOps tooling. Versions match the local .venv so `dvc repro` gives the same results.
+-r requirements-serve.txt
+dvc==3.67.1
+prefect==3.4.25
+evidently==0.7.20

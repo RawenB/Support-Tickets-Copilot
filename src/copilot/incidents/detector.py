@@ -42,6 +42,8 @@ def detect_incidents(
             "labelled_spike_ids": [],
             "spike_precision": 0.0,
             "spike_recall": 0.0,
+            "cluster_precision": 0.0,
+            "false_alarm_clusters": 0,
             "clusters": [],
             "baseline": [],
         }
@@ -60,6 +62,10 @@ def detect_incidents(
             if spike_id
         }
         true_positives = len(detected & labelled)
+        # Cluster-level precision: every cluster without a labelled spike is a false alarm.
+        # (spike_precision below only looks at clusters that contain a spike, so it cannot
+        # see false alarms; it is kept for continuity with earlier runs.)
+        true_clusters = sum(1 for cluster in clusters if cluster.get("spike_ids"))
         payload = {
             "generated_at": datetime.now(timezone.utc).isoformat(),
             "n_events": int(len(frame)),
@@ -69,6 +75,8 @@ def detect_incidents(
             "labelled_spike_ids": sorted(labelled),
             "spike_precision": round(true_positives / len(detected), 4) if detected else 0.0,
             "spike_recall": round(true_positives / len(labelled), 4) if labelled else 0.0,
+            "cluster_precision": round(true_clusters / len(clusters), 4) if clusters else 0.0,
+            "false_alarm_clusters": len(clusters) - true_clusters,
             "clusters": clusters,
             "baseline": baseline,
         }
@@ -83,6 +91,8 @@ def detect_incidents(
                 "n_baseline_alerts": payload["n_baseline_alerts"],
                 "spike_precision": payload["spike_precision"],
                 "spike_recall": payload["spike_recall"],
+                "cluster_precision": payload["cluster_precision"],
+                "false_alarm_clusters": payload["false_alarm_clusters"],
             }
         )
         mlflow.log_artifact(str(REPORT_PATH))

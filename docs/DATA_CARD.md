@@ -10,8 +10,8 @@
 2. Filter to English tickets.
 3. Normalize subject/body whitespace.
 4. Normalize queue and priority labels.
-5. Drop null or blank required fields.
-6. Remove duplicate subject/body pairs.
+5. Drop rows with a blank body or label (a blank subject is allowed).
+6. Remove exact duplicates of the normalised ticket text.
 7. Merge queues with fewer than 5 training rows into `Other`.
 8. Create a stratified, group-aware 70/15/15 split.
 
@@ -19,13 +19,18 @@ Run `make data` or `dvc repro ingest clean dedupe split`.
 
 ## Recorded audit
 
-The current audit artifact is `reports/data_audit.json`:
+The current audit artifact is `reports/data_audit.json` (data version `data-v2`):
 
-- Raw rows: `61,765`
-- English rows: `24,621`
-- Duplicate rows removed: `3,702`
-- Null rows removed: `5,301`
-- Train / validation / test: `14,643 / 3,138 / 3,138`
+- Raw rows (all languages): `61,765`
+- English rows: `28,260`
+- Rows with a blank body or label removed: `5,301`
+- Duplicate tickets removed: `4,514`
+- Train / validation / test: `16,622 / 3,562 / 3,562`
+- Validation: 27 of 27 checks passed (`reports/data_validation.json`)
+
+`data-v1` (release v0.1.0) also dropped tickets with a blank subject, which gave
+`14,643 / 3,138 / 3,138` rows. In `data-v2` a blank subject is allowed (11.7 % of tickets)
+because the body alone carries the request.
 
 ## Label coverage
 

@@ -1,0 +1,6 @@
+outs:
+- md5: 9ee3b468ce7cdcb8d228f6b9529935aa.dir
+  size: 228
+  nfiles: 1
+  hash: md5
+  path: batches

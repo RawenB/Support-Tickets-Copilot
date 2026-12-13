@@ -9,9 +9,9 @@ from app.services.ticket_service import (
     get_active_tickets,
     get_data_audit,
     get_drift_report,
-    get_review_threshold,
     priority_distribution,
     queue_distribution,
+    ticket_needs_review,
 )
 from app.ui.components import (
     alert_banner,
@@ -24,15 +24,10 @@ from app.ui.components import (
 
 def admin_data_view() -> None:
     """Display real data audit, distribution, and drift artifacts."""
-    review_threshold = get_review_threshold()
     tickets = get_active_tickets()
     audit = get_data_audit()
     drift = get_drift_report()
-    review_count = sum(
-        1
-        for ticket in tickets
-        if float(ticket.get("confidence", review_threshold)) < review_threshold
-    )
+    review_count = sum(1 for ticket in tickets if ticket_needs_review(ticket))
     review_rate = (review_count / len(tickets) * 100) if tickets else 0.0
     drift_share = drift.get("share_of_drifted_columns")
     drift_detected = bool(drift.get("dataset_drift"))

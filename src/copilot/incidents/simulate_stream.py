@@ -327,9 +327,15 @@ def _write_incident_stream(inserted: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def simulate_stream(
-    *, rate_seconds: float | None = None, limit: int | None = None
+    *,
+    rate_seconds: float | None = None,
+    limit: int | None = None,
+    write_reports: bool | None = None,
 ) -> list[dict[str, Any]]:
-    """Replay recorded English tickets from the test split into the SQLite ticket table."""
+    """Replay recorded English tickets from the test split into the SQLite ticket table.
+
+    ``write_reports`` (default: only for a full replay) writes the DVC stream outputs.
+    """
     rate = _default_replay_rate() if rate_seconds is None else float(rate_seconds)
     rows = _english_records()
     if not rows:
@@ -355,11 +361,81 @@ def simulate_stream(
             )
         )
         time.sleep(rate)
-    if limit is None:
+    if limit is None if write_reports is None else write_reports:
         _write_stream_eval(inserted)
         _write_incident_stream(inserted)
     return inserted
 
 
+def main(argv: list[str] | None = None) -> None:
+    """Offline replay for the DVC `simulate_stream` stage.
+
+    It never writes to the product database: tickets go to a fresh sandbox SQLite file,
+    and there is no delay between tickets (the delay only exists for the live app demo).
+    """
+    import argparse
+
+    from copilot.db import repository
+
+    parser = argparse.ArgumentParser(description=main.__doc__)
+    parser.add_argument("--sample", type=int, default=None, help="replay the first N test tickets")
+    parser.add_argument("--rate", type=float, default=0.0, help="seconds between tickets")
+    parser.add_argument("--sandbox-db", default="data/interim/stream_eval.db")
+    args = parser.parse_args(argv)
+
+    sandbox = Path(args.sandbox_db)
+    sandbox = sandbox if sandbox.is_absolute() else PROJECT_ROOT / sandbox
+    if sandbox.resolve() == Path(repository.DB_PATH).resolve():
+        raise SystemExit("refusing to replay the evaluation stream into the product database")
+    for suffix in ("", "-wal", "-shm"):
+        Path(f"{sandbox}{suffix}").unlink(missing_ok=True)
+    global DB_PATH
+    repository.DB_PATH = DB_PATH = sandbox
+    inserted = simulate_stream(rate_seconds=args.rate, limit=args.sample, write_reports=False)
+    events = _evaluation_timeline(inserted)
+    _write_stream_eval(inserted)
+    metrics = _write_incident_stream(events)
+    print(json.dumps({"sandbox_db": str(sandbox), **metrics}, indent=2))
+
+
+def _evaluation_timeline(inserted: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Give the replay a realistic clock and inject labelled incidents.
+
+    Replayed tickets arrive as a Poisson process (``incident.eval_interval_minutes`` apart on
+    average). Each entry of ``incident.eval_spikes`` adds a burst of ``count`` tickets for one
+    predicted queue within 5 minutes, labelled with a ``spike_id``: the ground truth that the
+    detector's precision and recall are measured against.
+    """
+    import numpy as np
+
+    params = _load_params()
+    cfg = params.get("incident", {})
+    rng = np.random.default_rng(int(params.get("seed", 42)))
+    interval = float(cfg.get("eval_interval_minutes", 10))
+    start = datetime(2026, 1, 5, 8, 0, tzinfo=timezone.utc)  # fixed clock: reproducible output
+    offsets = np.cumsum(rng.exponential(interval, size=len(inserted)))
+    events = [
+        {**row, "spike_id": None, "created_at": (start + timedelta(minutes=float(m))).isoformat()}
+        for row, m in zip(inserted, offsets)
+    ]
+    span = float(offsets[-1]) if len(offsets) else 0.0
+    for number, spike in enumerate(cfg.get("eval_spikes", []), start=1):
+        queue, count = str(spike["queue"]), int(spike["count"])
+        pool = [row for row in inserted if str(row.get("queue")) == queue]
+        if not pool:
+            continue
+        spike_id = f"SPIKE-{number}-{queue}"
+        at = start + timedelta(minutes=span * number / (len(cfg["eval_spikes"]) + 1))
+        for i in range(count):
+            row = pool[int(rng.integers(len(pool)))]
+            events.append({
+                **row,
+                "ticket_id": f"{spike_id}-{i:03d}",
+                "spike_id": spike_id,
+                "created_at": (at + timedelta(minutes=5 * i / max(count - 1, 1))).isoformat(),
+            })
+    return sorted(events, key=lambda row: row["created_at"])
+
+
 if __name__ == "__main__":
-    simulate_stream()
+    main()

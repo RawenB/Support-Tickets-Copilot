@@ -1,28 +1,28 @@
 {
-  "generated_at": "2026-11-23T10:08:41.243903+00:00",
+  "generated_at": "2026-12-12T14:35:28.678680+00:00",
   "source": "sqlite",
   "n_reference": 16622,
-  "n_current": 52,
+  "n_current": 53,
   "dataset_drift": true,
   "share_of_drifted_columns": 1.0,
   "drift_by_columns": {
     "subject_length": {
-      "score": 0.248045,
+      "score": 0.255416,
       "threshold": 0.1,
       "drift_detected": true
     },
     "body_length": {
-      "score": 0.497302,
+      "score": 0.479687,
       "threshold": 0.1,
       "drift_detected": true
     },
     "queue": {
-      "score": 0.254251,
+      "score": 0.258234,
       "threshold": 0.1,
       "drift_detected": true
     },
     "priority": {
-      "score": 0.168824,
+      "score": 0.172512,
       "threshold": 0.1,
       "drift_detected": true
     }

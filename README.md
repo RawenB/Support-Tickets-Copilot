@@ -20,8 +20,28 @@ make app           # web app on http://localhost:8501
 make api           # REST API on http://127.0.0.1:8000/docs
 ```
 
-Or with Docker: `docker compose up --build` (app on :8501, API on :8000). Accounts, email
-delivery, the API and Docker are described in `docs/OPERATIONS.md`.
+Or with Docker: `docker compose up --build` (app on :8501, API on :8000), and
+`docker compose --profile mlops up --build` to add MLflow (:5001), Prefect (:4200) and the
+scheduler. Accounts, email delivery, the API and Docker are described in `docs/OPERATIONS.md`.
+
+No DVC remote? `make from-scratch` downloads the corpus from Hugging Face (md5-checked
+against DVC) and rebuilds every stage and model in one command.
+
+The whole lifecycle is orchestrated by Prefect: `make pipeline` runs data → train → evaluate
+→ gate → promote → re-score → drift once; `make orchestrate` schedules it weekly, the drift
+monitor and the continuous-training check daily, and `make ingest-new-data` versions and
+trains on new labelled CSVs dropped in `data/incoming/`.
+
+| Topic | Document |
+|---|---|
+| Architecture, CI/CD/CT, environments, technical choices | `docs/ARCHITECTURE.md` |
+| MLOps workflow (DVC, MLflow, Prefect, Docker) | `docs/MLOPS.md` |
+| Full MLOps report (every experiment and evaluation) | `docs/MLOPS_REPORT.md` |
+| Deployment (staging / prod, CD, rollback) | `docs/DEPLOYMENT.md` |
+| REST API (Swagger at `/docs`) | `docs/API.md` |
+| Monitoring and performance (Prometheus, Grafana, alerts, drift) | `docs/MONITORING_REPORT.md` |
+| EDA, experiments, cross-validation, confidence | `notebooks/01_eda.ipynb`, `notebooks/02_experiments.ipynb` |
+| 10-minute demo script | `docs/PRESENTATION_GUIDE.md` |
 
 | Model (test, data-v2) | macro F1 | novel-ticket macro F1 |
 |---|---|---|
@@ -41,6 +61,9 @@ If a model artifact is unavailable, the stream stores predictions as `unclassifi
 make lint
 make test
 make mlflow-ui
+make cv                 # 5-fold cross-validation, logged to MLflow
+make deploy-staging     # Docker staging environment (health check + rollback)
+make deploy-prod        # production + Prometheus :9090 + Grafana :3000
 make retrain TASK=queue
 ```
 
@@ -61,11 +84,14 @@ make retrain TASK=queue
 ## Repo layout
 
 - `app/` — Streamlit UI, navigation, and service layer
-- `src/copilot/` — data pipeline, models, RAG, incidents, monitoring, repository
+- `src/copilot/` — data pipeline, models, RAG, incidents, monitoring, orchestration, repository
 - `data/` — raw data, DVC-tracked splits, FAQ corpus, SQLite
 - `configs/` — routing, training, incident, and RAG configuration
 - `reports/` — real data, model, RAG, drift, and incident artifacts
-- `docs/` — architecture, data card, model cards, and MLOps notes
+- `notebooks/` — EDA and experiment analysis (executed, outputs included)
+- `deploy/`, `scripts/deploy.sh` — staging / prod environments, deploy with rollback
+- `monitoring/` — Prometheus config + alert rules, Grafana provisioning and dashboard
+- `docs/` — architecture, deployment, API, monitoring report, data card, model cards, MLOps notes
 
 ## Verification
 

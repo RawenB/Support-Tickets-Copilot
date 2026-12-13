@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import mlflow
@@ -21,8 +22,13 @@ def _mlflow_params() -> dict[str, str]:
 
 
 def resolve_tracking_uri() -> str:
-    """Return an absolute tracking URI so the result never depends on the working directory."""
-    uri = _mlflow_params()["tracking_uri"]
+    """Return an absolute tracking URI so the result never depends on the working directory.
+
+    ``COPILOT_MLFLOW_TRACKING_URI`` wins over params.yaml, so a container or CI job can point
+    at a tracking server without changing the code. (Not MLflow's own MLFLOW_TRACKING_URI:
+    a stale value in a .env file would silently send runs to another store.)
+    """
+    uri = os.environ.get("COPILOT_MLFLOW_TRACKING_URI") or _mlflow_params()["tracking_uri"]
     prefix = "sqlite:///"
     if uri.startswith(prefix) and not Path(uri[len(prefix):]).is_absolute():
         return f"{prefix}{(PROJECT_ROOT / uri[len(prefix):]).resolve()}"

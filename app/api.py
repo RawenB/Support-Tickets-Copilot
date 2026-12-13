@@ -7,6 +7,10 @@ Endpoints
 - POST /predict           queue + priority for a text, nothing stored
 - POST /tickets           create a ticket: classify, store, draft a grounded reply
 - GET  /tickets/{id}      ticket with its predictions and latest draft
+- GET  /metrics           Prometheus metrics (requests, latency, predictions, model and drift state)
+
+Every request is timed and counted; every prediction and error is written as one JSON line to
+logs/predictions.jsonl (see copilot.monitoring.telemetry). Responses carry an X-Request-ID.
 
 Write endpoints require the ``X-API-Key`` header to match ``COPILOT_API_KEY``. When that
 variable is not set the API runs in local development mode without a key, and /health says
@@ -18,12 +22,13 @@ from __future__ import annotations
 import hmac
 import logging
 import os
+import time
 import uuid
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from typing import Optional
 
-from fastapi import Depends, FastAPI, Header, HTTPException, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response, status
 from pydantic import BaseModel, EmailStr, Field
 
 from app.services.ticket_service import (
@@ -35,6 +40,7 @@ from app.services.ticket_service import (
 from copilot.data.text import build_text
 from copilot.incidents.simulate_stream import insert_ticket_event
 from copilot.models import predict as predict_module
+from copilot.monitoring import telemetry
 from copilot.routing.review import review_reasons
 
 logger = logging.getLogger("support_copilot.api")
@@ -54,9 +60,37 @@ async def lifespan(_: FastAPI):
 api = FastAPI(
     lifespan=lifespan,
     title="Support Copilot API",
-    version="0.3.0",
+    version="0.4.0",
     description="Ticket intake and queue / priority predictions for Support Copilot.",
 )
+
+
+@api.middleware("http")
+async def observe_requests(request: Request, call_next):
+    """Time and count every request; log every error as structured JSON."""
+    request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex[:16]
+    request.state.request_id = request_id
+    started = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception as error:  # unhandled: count it, log it, let FastAPI answer 500
+        endpoint = getattr(request.scope.get("route"), "path", request.url.path)
+        telemetry.ERRORS.labels(endpoint=endpoint, status="500").inc()
+        telemetry.REQUESTS.labels(endpoint=endpoint, method=request.method, status="500").inc()
+        telemetry.log_event("error", request_id=request_id, endpoint=endpoint, status=500,
+                            error=type(error).__name__, detail=str(error)[:300])
+        raise
+    elapsed = time.perf_counter() - started
+    endpoint = getattr(request.scope.get("route"), "path", "unmatched")
+    telemetry.REQUESTS.labels(endpoint=endpoint, method=request.method,
+                              status=str(response.status_code)).inc()
+    telemetry.LATENCY.labels(endpoint=endpoint).observe(elapsed)
+    if response.status_code >= 400:
+        telemetry.ERRORS.labels(endpoint=endpoint, status=str(response.status_code)).inc()
+        telemetry.log_event("error", request_id=request_id, endpoint=endpoint,
+                            status=response.status_code, latency_ms=round(elapsed * 1000, 2))
+    response.headers["X-Request-ID"] = request_id
+    return response
 
 
 # --------------------------------------------------------------------------- schemas
@@ -102,8 +136,9 @@ def require_api_key(x_api_key: Optional[str] = Header(default=None)) -> None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Missing or invalid X-API-Key header.")
 
 
-def _predict(subject: str, body: str) -> Prediction:
+def _predict(subject: str, body: str, *, request_id: str = "", endpoint: str = "") -> Prediction:
     text = build_text(subject, body)
+    started = time.perf_counter()
     try:
         queue = predict_module.predict(text, task="queue")
         priority = predict_module.predict(text, task="priority")
@@ -112,7 +147,7 @@ def _predict(subject: str, body: str) -> Prediction:
     confidence = min(queue["confidence"], priority["confidence"])
     similarity = queue.get("similarity")
     reasons = review_reasons(confidence, similarity, confidence_min=get_review_threshold())
-    return Prediction(
+    prediction = Prediction(
         queue=queue["label"],
         queue_confidence=queue["confidence"],
         priority=priority["label"],
@@ -121,6 +156,26 @@ def _predict(subject: str, body: str) -> Prediction:
         needs_review=bool(reasons),
         review_reasons=reasons,
     )
+    telemetry.record_prediction("queue", prediction.queue, prediction.queue_confidence)
+    telemetry.record_prediction("priority", prediction.priority, prediction.priority_confidence)
+    if prediction.needs_review:
+        telemetry.NEEDS_REVIEW.inc()
+    telemetry.log_event(
+        "prediction",
+        request_id=request_id,
+        endpoint=endpoint,
+        queue=prediction.queue,
+        queue_confidence=round(prediction.queue_confidence, 4),
+        priority=prediction.priority,
+        priority_confidence=round(prediction.priority_confidence, 4),
+        needs_review=prediction.needs_review,
+        review_reasons=prediction.review_reasons,
+        similarity=prediction.similarity,
+        latency_ms=round((time.perf_counter() - started) * 1000, 2),
+        text_chars=len(text),  # the text itself is never logged
+        model_path=str(queue.get("model_path", "")),
+    )
+    return prediction
 
 
 # --------------------------------------------------------------------------- routes
@@ -138,20 +193,31 @@ def health() -> dict:
         "status": "ok" if all(models.values()) else "degraded",
         "models_loaded": models,
         "auth": "api-key" if os.environ.get("COPILOT_API_KEY") else "disabled (local development)",
+        "environment": os.environ.get("COPILOT_ENV", "dev"),
+        "version": api.version,
         "time": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
 
 
+@api.get("/metrics", include_in_schema=True, tags=["monitoring"])
+def metrics() -> Response:
+    """Prometheus scrape endpoint (no key: it holds no ticket data)."""
+    payload, content_type = telemetry.metrics_payload()
+    return Response(content=payload, media_type=content_type)
+
+
 @api.post("/predict", response_model=Prediction, dependencies=[Depends(require_api_key)])
-def predict(ticket: TicketText) -> Prediction:
-    return _predict(ticket.subject, ticket.body)
+def predict(ticket: TicketText, request: Request) -> Prediction:
+    return _predict(ticket.subject, ticket.body,
+                    request_id=getattr(request.state, "request_id", ""), endpoint="/predict")
 
 
 @api.post("/tickets", response_model=TicketOut, status_code=status.HTTP_201_CREATED,
           dependencies=[Depends(require_api_key)])
-def create_ticket(ticket: TicketIn) -> TicketOut:
-    prediction = _predict(ticket.subject, ticket.body)
+def create_ticket(ticket: TicketIn, request: Request) -> TicketOut:
     ticket_id = f"API-{uuid.uuid4().hex[:8].upper()}"
+    prediction = _predict(ticket.subject, ticket.body,
+                          request_id=getattr(request.state, "request_id", ""), endpoint="/tickets")
     insert_ticket_event(
         ticket_id=ticket_id,
         subject=ticket.subject.strip() or ticket.body.strip()[:80],

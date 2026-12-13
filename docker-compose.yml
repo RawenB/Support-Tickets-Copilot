@@ -1,13 +1,45 @@
-# docker compose up --build
-#   app -> http://localhost:8501   api -> http://localhost:8000/docs
+# Support Copilot: product services + MLOps services.
+#
+#   docker compose up --build                     app :8501, api :8000
+#   docker compose --profile mlops up --build     + MLflow :5001, Prefect :4200, scheduler
+#   docker compose run --rm pipeline              one orchestrated training run, then exit
+#   docker compose --profile monitoring up -d     + Prometheus :9090, Grafana :3000
+#   scripts/deploy.sh staging|prod                the same app + api as a named environment
+#                                                 (deploy/<env>.env: image tag, ports)
+#
 # Prerequisites: `dvc pull` (models/, data/faq_index/) and a .env file with
 # COPILOT_API_KEY (and optionally SMTP_* for email delivery).
+#
+# The MLOps services mount the project at the SAME absolute path as on the host (${PWD}):
+# DVC needs the git repository, and MLflow stores artifact locations as absolute paths,
+# so runs logged on the host and in a container resolve to the same files.
+
+x-pipeline: &pipeline
+  image: support-copilot-pipeline:latest
+  build:
+    context: .
+    target: pipeline
+  working_dir: ${PWD}
+  volumes:
+    - type: bind
+      source: .
+      target: ${PWD}
+    - type: bind              # DVC remote (.dvc/config: ../../support-copilot-dvc-store)
+      source: ../support-copilot-dvc-store
+      target: /support-copilot-dvc-store
+  environment:
+    PYTHONPATH: ${PWD}/src:${PWD}
+    PREFECT_API_URL: http://prefect:4200/api
+
 services:
+  # ------------------------------------------------------------------ product
   app:
-    build: .
-    image: support-copilot:latest
+    build:
+      context: .
+      target: serve
+    image: ${COPILOT_IMAGE:-support-copilot:latest}
     command: app
-    ports: ["8501:8501"]
+    ports: ["${APP_PORT:-8501}:8501"]
     env_file: [.env]
     volumes:
       - ./models:/srv/models:ro
@@ -16,22 +48,103 @@ services:
       - copilot-db:/srv/data/db
     environment:
       COPILOT_DB_PATH: /srv/data/db/support_copilot.db
+      COPILOT_ENV: ${COPILOT_ENV:-dev}
     restart: unless-stopped
 
   api:
-    image: support-copilot:latest
+    image: ${COPILOT_IMAGE:-support-copilot:latest}
     command: api
     depends_on: [app]
-    ports: ["8000:8000"]
+    ports: ["${API_PORT:-8000}:8000"]
     env_file: [.env]
     volumes:
       - ./models:/srv/models:ro
       - ./data/faq_index:/srv/data/faq_index:ro
       - ./reports:/srv/reports:ro
       - copilot-db:/srv/data/db
+      - copilot-logs:/srv/logs          # structured prediction logs (predictions.jsonl)
     environment:
       COPILOT_DB_PATH: /srv/data/db/support_copilot.db
+      COPILOT_PREDICTION_LOG: /srv/logs/predictions.jsonl
+      COPILOT_ENV: ${COPILOT_ENV:-dev}
+      COPILOT_API_KEY: ${COPILOT_API_KEY:-}     # from .env, or exported by scripts/deploy.sh
     restart: unless-stopped
+
+  # ------------------------------------------------------------------ monitoring (profile: monitoring)
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    profiles: ["monitoring"]
+    depends_on: [api]
+    ports: ["9090:9090"]
+    volumes:
+      - ./monitoring/prometheus:/etc/prometheus:ro
+      - prometheus-data:/prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=15d
+    restart: unless-stopped
+
+  grafana:
+    image: grafana/grafana:11.3.0
+    profiles: ["monitoring"]
+    depends_on: [prometheus]
+    ports: ["3000:3000"]
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"         # read-only viewers need no account
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /var/lib/grafana/dashboards/support-copilot.json
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    restart: unless-stopped
+
+  # ------------------------------------------------------------------ MLOps (profile: mlops)
+  mlflow:
+    <<: *pipeline
+    profiles: ["mlops"]
+    command: >-
+      mlflow server
+      --backend-store-uri "sqlite:///${PWD}/mlflow.db"
+      --default-artifact-root "${PWD}/mlartifacts"
+      --host 0.0.0.0 --port 5000
+    ports: ["5001:5000"]          # host 5000 is AirPlay on macOS
+
+  prefect:
+    image: support-copilot-pipeline:latest
+    profiles: ["mlops"]
+    command: prefect server start --host 0.0.0.0 --port 4200
+    ports: ["4200:4200"]
+    environment:
+      PREFECT_HOME: /home/copilot/.prefect
+    volumes:
+      - prefect-home:/home/copilot/.prefect
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4200/api/health', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+
+  orchestrator:                 # runs the schedules in copilot/orchestration/serve.py
+    <<: *pipeline
+    profiles: ["mlops"]
+    command: python -m copilot.orchestration.serve
+    depends_on:
+      prefect: {condition: service_healthy}
+    restart: unless-stopped
+
+  pipeline:                     # one-shot: docker compose run --rm pipeline [training --push]
+    <<: *pipeline
+    profiles: ["mlops"]
+    entrypoint: ["python", "-m", "copilot.orchestration.flows"]
+    command: ["training", "--no-pull"]
+    depends_on:
+      prefect: {condition: service_healthy}
 
 volumes:
   copilot-db:
+  copilot-logs:
+  prefect-home:
+  prometheus-data:
+  grafana-data:
