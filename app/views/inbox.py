@@ -28,6 +28,7 @@ from app.services.ticket_service import (
     save_draft,
     send_reply,
     sort_tickets,
+    ticket_review_reasons,
 )
 from app.ui.components import (
     alert_banner,
@@ -281,6 +282,13 @@ def inbox_view() -> None:
                 "Confidence warning: this draft falls below the review "
                 f"threshold ({confidence:.0%} < {confidence_threshold:.0%}). "
                 "Review the sources before sending.",
+                tone="danger",
+            )
+        elif "unfamiliar" in ticket_review_reasons(selected):
+            alert_banner(
+                "Unfamiliar ticket: it is unlike the tickets the models were trained on, "
+                "so the suggested queue and priority are less reliable than the confidence "
+                "suggests. Check the routing before sending.",
                 tone="danger",
             )
 

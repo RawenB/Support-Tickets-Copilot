@@ -35,6 +35,7 @@ from app.services.ticket_service import (
 from copilot.data.text import build_text
 from copilot.incidents.simulate_stream import insert_ticket_event
 from copilot.models import predict as predict_module
+from copilot.routing.review import review_reasons
 
 logger = logging.getLogger("support_copilot.api")
 
@@ -76,7 +77,10 @@ class Prediction(BaseModel):
     queue_confidence: float
     priority: str
     priority_confidence: float
+    # Highest similarity to the training tickets (None if the model predates this field).
+    similarity: Optional[float] = None
     needs_review: bool
+    review_reasons: list[str] = []
 
 
 class TicketOut(BaseModel):
@@ -106,12 +110,16 @@ def _predict(subject: str, body: str) -> Prediction:
     except FileNotFoundError as error:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Models are not available: run `dvc pull`.") from error
     confidence = min(queue["confidence"], priority["confidence"])
+    similarity = queue.get("similarity")
+    reasons = review_reasons(confidence, similarity, confidence_min=get_review_threshold())
     return Prediction(
         queue=queue["label"],
         queue_confidence=queue["confidence"],
         priority=priority["label"],
         priority_confidence=priority["confidence"],
-        needs_review=confidence < get_review_threshold(),
+        similarity=similarity,
+        needs_review=bool(reasons),
+        review_reasons=reasons,
     )
 
 
@@ -153,6 +161,7 @@ def create_ticket(ticket: TicketIn) -> TicketOut:
         customer_email=str(ticket.customer_email),
         customer_name=ticket.customer_name or None,
         confidence=min(prediction.queue_confidence, prediction.priority_confidence),
+        similarity=prediction.similarity,
     )
     draft = ensure_first_draft(ticket_id) or {}
     stored = get_ticket_by_id(ticket_id) or {}
@@ -171,6 +180,8 @@ def read_ticket(ticket_id: str) -> TicketOut:
     if stored is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"Ticket {ticket_id} not found.")
     confidence = float(stored.get("confidence") or 0.0)
+    similarity = stored.get("similarity")
+    reasons = review_reasons(confidence, similarity, confidence_min=get_review_threshold())
     draft = ensure_first_draft(ticket_id) or {}
     return TicketOut(
         ticket_id=ticket_id,
@@ -180,7 +191,9 @@ def read_ticket(ticket_id: str) -> TicketOut:
             queue_confidence=confidence,
             priority=str(stored.get("priority")),
             priority_confidence=confidence,
-            needs_review=confidence < get_review_threshold(),
+            similarity=similarity,
+            needs_review=bool(reasons),
+            review_reasons=reasons,
         ),
         draft=draft.get("text"),
         sources=[str(s.get("id")) for s in get_ticket_sources(stored)],

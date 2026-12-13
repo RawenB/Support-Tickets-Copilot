@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
-import yaml
+from copilot.routing import review as review_rules
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 DB_PATH = Path(os.environ.get("COPILOT_DB_PATH") or PROJECT_ROOT / "data" / "support_copilot.db")
@@ -57,6 +57,8 @@ def _normalize_ticket(record: dict[str, Any]) -> dict[str, Any]:
     )
     record.setdefault("status", record.get("status") or "new")
     record.setdefault("confidence", float(record.get("confidence") or 0.75))
+    similarity = record.get("similarity")
+    record["similarity"] = None if similarity is None or similarity == "" else float(similarity)
     record.setdefault("team", record.get("team") or "Support Desk")
     record.setdefault("created_at", (_utc_now() - timedelta(minutes=12)).isoformat())
     record.setdefault("assigned_agent", record.get("assigned_agent") or "Unassigned")
@@ -78,6 +80,9 @@ def _ensure_ticket_columns(connection: sqlite3.Connection) -> None:
         connection.execute("ALTER TABLE tickets ADD COLUMN true_priority TEXT")
     if "spike_id" not in columns:
         connection.execute("ALTER TABLE tickets ADD COLUMN spike_id TEXT")
+    if "similarity" not in columns:
+        # Highest similarity to the training tickets (NULL for tickets scored before it existed).
+        connection.execute("ALTER TABLE tickets ADD COLUMN similarity REAL")
 
 
 def _ensure_draft_columns(connection: sqlite3.Connection) -> None:
@@ -109,6 +114,7 @@ def initialize_database() -> None:
                 spike_id TEXT,
                 status TEXT NOT NULL,
                 confidence REAL NOT NULL,
+                similarity REAL,
                 customer_name TEXT NOT NULL,
                 customer_email TEXT NOT NULL,
                 assigned_agent TEXT NOT NULL,
@@ -199,27 +205,22 @@ def initialize_database() -> None:
 
 
 def _review_threshold() -> float:
-    """Return the configured review threshold from params.yaml."""
-    params_path = PROJECT_ROOT / "params.yaml"
-    if not params_path.exists():
-        return 0.70
-    with params_path.open("r", encoding="utf-8") as handle:
-        payload = yaml.safe_load(handle) or {}
-    threshold = payload.get("review_threshold", 0.70)
-    try:
-        return float(threshold)
-    except (TypeError, ValueError):
-        return 0.70
+    """Return the configured review confidence threshold."""
+    return review_rules.confidence_threshold()
 
 
 def list_tickets(*, limit: int | None = None, needs_review: bool = False) -> list[dict[str, Any]]:
     """Fetch tickets from SQLite sorted by priority and recency."""
     initialize_database()
     threshold = _review_threshold()
+    similarity_min = review_rules.similarity_threshold()
     with _connect() as connection:
         query = "SELECT * FROM tickets"
-        if needs_review:
-            query += f" WHERE confidence < {threshold}"
+        if needs_review:  # same rule as copilot.routing.review.needs_review
+            query += (
+                f" WHERE confidence < {float(threshold)}"
+                f" OR (similarity IS NOT NULL AND similarity < {float(similarity_min)})"
+            )
         query += (
             " ORDER BY CASE priority "
             "WHEN 'critical' THEN 0 "
@@ -247,9 +248,9 @@ def upsert_ticket(record: dict[str, Any]) -> dict[str, Any]:
             """
             INSERT INTO tickets (
                 ticket_id, subject, body, queue, priority, true_queue, true_priority,
-                spike_id, status, confidence, customer_name, customer_email, assigned_agent,
-                team, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                spike_id, status, confidence, similarity, customer_name, customer_email,
+                assigned_agent, team, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(ticket_id) DO UPDATE SET
                 subject = excluded.subject,
                 body = excluded.body,
@@ -260,6 +261,7 @@ def upsert_ticket(record: dict[str, Any]) -> dict[str, Any]:
                 spike_id = excluded.spike_id,
                 status = excluded.status,
                 confidence = excluded.confidence,
+                similarity = excluded.similarity,
                 customer_name = excluded.customer_name,
                 customer_email = excluded.customer_email,
                 assigned_agent = excluded.assigned_agent,
@@ -277,6 +279,7 @@ def upsert_ticket(record: dict[str, Any]) -> dict[str, Any]:
                 ticket.get("spike_id"),
                 ticket["status"],
                 ticket["confidence"],
+                ticket["similarity"],
                 ticket["customer_name"],
                 ticket["customer_email"],
                 ticket["assigned_agent"],
@@ -550,9 +553,8 @@ def list_ticket_actions(*, limit: int = 20) -> list[dict[str, Any]]:
 def get_dashboard_metrics() -> dict[str, int | float]:
     """Return the queue metrics used by the top bar and main inbox."""
     tickets = list_tickets()
-    threshold = _review_threshold()
     open_count = sum(1 for item in tickets if item["status"] in {"new", "in_review", "assigned"})
-    needs_review_count = sum(1 for item in tickets if item["confidence"] < threshold)
+    needs_review_count = sum(1 for item in tickets if review_rules.ticket_needs_review(item))
     escalated_count = sum(1 for item in tickets if item["status"] == "escalated")
     avg_response = 8
     return {

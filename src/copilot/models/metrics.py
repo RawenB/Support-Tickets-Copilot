@@ -11,7 +11,6 @@ from __future__ import annotations
 from typing import Any, Sequence
 
 import numpy as np
-from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics import (
     accuracy_score,
     classification_report,
@@ -19,17 +18,12 @@ from sklearn.metrics import (
     f1_score,
 )
 
+from copilot.models.novelty import NoveltyScorer
+
 
 def novelty_scores(train_texts: Sequence[str], eval_texts: Sequence[str]) -> np.ndarray:
     """Max cosine similarity of each eval text to any training text (0 = brand new)."""
-    vectorizer = TfidfVectorizer(sublinear_tf=True, min_df=2).fit(train_texts)
-    train_matrix = vectorizer.transform(train_texts)
-    eval_matrix = vectorizer.transform(eval_texts)
-    best = np.zeros(eval_matrix.shape[0])
-    for start in range(0, eval_matrix.shape[0], 1024):
-        block = eval_matrix[start : start + 1024] @ train_matrix.T
-        best[start : start + 1024] = block.max(axis=1).toarray().ravel()
-    return best
+    return NoveltyScorer().fit(train_texts).similarity(eval_texts)
 
 
 def classification_metrics(

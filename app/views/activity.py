@@ -13,6 +13,7 @@ from app.services.ticket_service import (
     get_recent_decisions,
     get_review_threshold,
     queue_distribution,
+    ticket_needs_review,
 )
 from app.ui.components import empty_state, kpi_row, page_header, section_title
 
@@ -44,7 +45,7 @@ def activity_view() -> None:
             {
                 "label": "Needs review",
                 "value": metrics["needs_review"],
-                "delta": f"Below {review_threshold:.0%} confidence",
+                "delta": f"Below {review_threshold:.0%} confidence or unfamiliar",
                 "tone": "warning" if metrics["needs_review"] else "success",
                 "icon": "review",
             },
@@ -123,7 +124,7 @@ def activity_view() -> None:
             review = [
                 ticket
                 for ticket in tickets
-                if float(ticket.get("confidence", review_threshold)) < review_threshold
+                if ticket_needs_review(ticket)
             ]
             if review:
                 for ticket in review[:5]:

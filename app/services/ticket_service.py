@@ -28,6 +28,7 @@ from copilot.db.repository import (
     save_draft as repo_save_draft,
 )
 from copilot.delivery import deliver_reply
+from copilot.routing.review import review_reasons
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("support_copilot.ticket_service")
@@ -121,6 +122,16 @@ def get_review_threshold() -> float:
         return float(threshold)
     except (TypeError, ValueError):
         return 0.70
+
+
+def ticket_review_reasons(ticket: dict[str, Any]) -> list[str]:
+    """Why a ticket needs review: ``low_confidence`` and/or ``unfamiliar`` (empty = none)."""
+    return review_reasons(ticket.get("confidence"), ticket.get("similarity"),
+                          confidence_min=get_review_threshold())
+
+
+def ticket_needs_review(ticket: dict[str, Any]) -> bool:
+    return bool(ticket_review_reasons(ticket))
 
 
 def get_queue_choices() -> list[str]:
@@ -273,10 +284,7 @@ def get_dashboard_metrics() -> dict[str, int | float]:
     open_count = sum(
         1 for item in tickets if str(item.get("status", "")).lower() in ACTIVE_STATUSES
     )
-    threshold = get_review_threshold()
-    needs_review = sum(
-        1 for item in tickets if float(item.get("confidence", threshold)) < threshold
-    )
+    needs_review = sum(1 for item in tickets if ticket_needs_review(item))
     escalated = sum(1 for item in tickets if str(item.get("status", "")).lower() == "escalated")
     confidence_values = [float(item.get("confidence", 0.8)) for item in tickets]
     avg_confidence = round(sum(confidence_values) / total, 2) if total else 0.0
@@ -636,7 +644,6 @@ def filter_tickets(
 ) -> list[dict[str, Any]]:
     """Filter tickets by free-text search and facet selections."""
     query = search.strip().lower()
-    threshold = get_review_threshold()
     filtered: list[dict[str, Any]] = []
     for ticket in tickets:
         if query:
@@ -652,7 +659,7 @@ def filter_tickets(
             continue
         if queue != "All" and str(ticket.get("queue", "")).lower() != queue.lower():
             continue
-        if needs_review_only and float(ticket.get("confidence", threshold)) >= threshold:
+        if needs_review_only and not ticket_needs_review(ticket):
             continue
         filtered.append(ticket)
     return filtered

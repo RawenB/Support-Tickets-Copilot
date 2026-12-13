@@ -94,13 +94,17 @@ def predict(
     inputs = [build_text("", item) for item in raw]  # same normalisation as training
     probabilities = np.asarray(model.predict_proba(inputs))
     classes = np.asarray(model.classes_)
+    # Highest similarity to the training tickets; None for artifacts trained before it existed.
+    scorer = getattr(model, "novelty_scorer", None)
+    similarities = scorer.similarity(inputs) if scorer is not None else [None] * len(inputs)
     outputs: list[dict[str, Any]] = []
-    for probs in probabilities:
+    for probs, similarity in zip(probabilities, similarities):
         outputs.append(
             {
                 "task": task,
                 "label": str(classes[int(np.argmax(probs))]),
                 "confidence": round(float(np.max(probs)), 4),
+                "similarity": None if similarity is None else round(float(similarity), 4),
                 "model_path": resolved_path,
             }
         )

@@ -51,6 +51,9 @@ make retrain TASK=queue
 - SQLite is the product ticket source. The app never invents fallback tickets.
 - Every draft is generated from retrieved FAQ passages and cites real FAQ IDs.
 - Human review is mandatory; the agent confirms every outbound reply.
+- Tickets go to the review queue when confidence is below `review_threshold` (0.70) or when
+  they are unlike any training ticket (TF-IDF similarity below `review_similarity_threshold`, 0.60).
+  The models are often confidently wrong on unfamiliar tickets; see `copilot.routing.review`.
 - The incidents page uses DBSCAN clusters and a rolling baseline, not hard-coded queue buckets.
 - Admin views read real champion metadata, test metrics, data audits, and drift reports.
 - Demo fallbacks were removed from the product path.
