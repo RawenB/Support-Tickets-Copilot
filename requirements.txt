@@ -10,6 +10,7 @@ faiss-cpu
 mlflow>=2.10,<3
 sqlalchemy>=2.0,<2.1
 dvc
+prefect>=3.4,<3.5
 evidently
 streamlit
 shap

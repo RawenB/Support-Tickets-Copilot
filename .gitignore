@@ -52,3 +52,6 @@ models/**/*.pt
 models/**/*.pth
 models/**/checkpoint-*/
 *.joblib
+
+# Local orchestration run summary (written by every Prefect run)
+reports/pipeline_run.json

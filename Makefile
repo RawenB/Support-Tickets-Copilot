@@ -5,7 +5,9 @@ VERSION ?=
 
 .PHONY: setup data validate train train-queue train-priority train-fast evaluate rag stream drift \
         retrain promote rollback gate repro status metrics params plots push pull release \
-        mlflow-ui mlflow-smoke app demo api user users reclassify outbox docker-build docker-up test lint
+        mlflow-ui mlflow-smoke app demo api user users reclassify outbox docker-build docker-up test lint \
+        pipeline pipeline-push drift-monitor feedback-retrain orchestrate prefect-ui \
+        docker-build-pipeline docker-mlops docker-pipeline
 
 setup:
 	$(PYTHON) -m pip install -r requirements.txt
@@ -44,6 +46,25 @@ stream:
 
 drift:
 	$(PYTHON) -m copilot.monitoring.drift
+
+# ---- orchestration (Prefect): the full lifecycle around `dvc repro`
+pipeline:         ## data -> train -> evaluate -> gate -> promote -> re-score -> drift
+	$(PYTHON) -m copilot.orchestration.flows training
+
+pipeline-push:    ## same, then `dvc push` if the quality gate passed
+	$(PYTHON) -m copilot.orchestration.flows training --push
+
+drift-monitor:    ## drift check; alerts only on a large enough live sample
+	$(PYTHON) -m copilot.orchestration.flows drift
+
+feedback-retrain: ## retrain on agent corrections, then the promotion gates
+	$(PYTHON) -m copilot.orchestration.flows feedback
+
+prefect-ui:       ## Prefect UI on http://127.0.0.1:4200 (run history, logs, schedules)
+	prefect server start
+
+orchestrate:      ## long-running scheduler: weekly retrain, daily drift (needs prefect-ui)
+	PREFECT_API_URL=http://127.0.0.1:4200/api $(PYTHON) -m copilot.orchestration.serve
 
 # ---- experiment comparison
 status:
@@ -106,10 +127,19 @@ outbox:           ## show replies waiting in the outbox
 	$(PYTHON) -m copilot.delivery list
 
 docker-build:
-	docker build -t support-copilot:latest .
+	docker build --target serve -t support-copilot:latest .
 
 docker-up:        ## app :8501 + api :8000 (needs `dvc pull` and COPILOT_API_KEY in .env)
 	docker compose up
+
+docker-build-pipeline:
+	docker build --target pipeline -t support-copilot-pipeline:latest .
+
+docker-mlops:     ## + MLflow :5001, Prefect :4200 and the scheduler
+	docker compose --profile mlops up --build
+
+docker-pipeline:  ## one orchestrated training run in a container
+	docker compose --profile mlops run --rm pipeline
 
 demo:
 	COPILOT_DEMO_MODE=1 streamlit run app/streamlit_app.py
