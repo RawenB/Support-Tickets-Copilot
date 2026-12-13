@@ -74,6 +74,14 @@ docker compose run --rm app python -m copilot.auth add --email you@example.com -
 Models, the FAQ index and reports are mounted read-only; the ticket database lives in the
 `copilot-db` volume shared by the app and the API.
 
+MLOps services (profile `mlops`):
+
+```bash
+docker compose --profile mlops up -d --build   # + MLflow :5001, Prefect :4200, scheduler
+docker compose --profile mlops run --rm pipeline              # one training-pipeline run
+docker compose --profile mlops run --rm pipeline drift        # one drift check
+```
+
 ## 6. After promoting a new model
 
 ```bash

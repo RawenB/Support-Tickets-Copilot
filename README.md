@@ -20,8 +20,14 @@ make app           # web app on http://localhost:8501
 make api           # REST API on http://127.0.0.1:8000/docs
 ```
 
-Or with Docker: `docker compose up --build` (app on :8501, API on :8000). Accounts, email
-delivery, the API and Docker are described in `docs/OPERATIONS.md`.
+Or with Docker: `docker compose up --build` (app on :8501, API on :8000), and
+`docker compose --profile mlops up --build` to add MLflow (:5001), Prefect (:4200) and the
+scheduler. Accounts, email delivery, the API and Docker are described in `docs/OPERATIONS.md`.
+
+The whole lifecycle is orchestrated by Prefect: `make pipeline` runs data → train → evaluate
+→ gate → promote → re-score → drift once; `make orchestrate` runs it weekly and the drift
+monitor daily. The complete MLOps write-up (tools, experiments, evaluations) is
+`docs/MLOPS_REPORT.md`.
 
 | Model (test, data-v2) | macro F1 | novel-ticket macro F1 |
 |---|---|---|
@@ -58,7 +64,7 @@ make retrain TASK=queue
 ## Repo layout
 
 - `app/` — Streamlit UI, navigation, and service layer
-- `src/copilot/` — data pipeline, models, RAG, incidents, monitoring, repository
+- `src/copilot/` — data pipeline, models, RAG, incidents, monitoring, orchestration, repository
 - `data/` — raw data, DVC-tracked splits, FAQ corpus, SQLite
 - `configs/` — routing, training, incident, and RAG configuration
 - `reports/` — real data, model, RAG, drift, and incident artifacts

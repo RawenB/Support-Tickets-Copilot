@@ -35,6 +35,11 @@ declares its code, data and params, so DVC knows exactly what is stale:
 | `train@queue`, `train@priority` | splits, `configs/train_<task>.yaml`, `params.yaml: seed, eval` | `models/<task>_model/`, `reports/metrics_<task>.json`, plots |
 | `evaluate` | both models, test split | `reports/metrics_summary.json` |
 | `build_faq_index`, `rag_eval` | `data/faq/*.md` | `data/faq_index/`, `reports/rag_eval.json` |
+| `simulate_stream`, `incident_eval` | test split, both models, `params.yaml: incident` | `reports/stream_eval.json`, `reports/incident_metrics.json` |
+
+`simulate_stream` replays 500 test tickets through the champions into a sandbox SQLite file
+(never the product database), on a Poisson clock, with two labelled incidents injected so
+the detector's recall and cluster precision are measured against ground truth.
 
 Metrics and plots are stored with `cache: false`, so they live in git and can be compared
 across any two commits.
@@ -111,12 +116,55 @@ so every tag can be reproduced with `dvc pull && dvc repro`.
 
 ## 7. CI
 
-- `ci.yml`: ruff, `dvc dag` (pipeline definition is valid), pytest. Tests that need local
-  artifacts (models, MLflow store) skip on a fresh checkout.
+- `ci.yml`: ruff, `dvc dag` (pipeline definition is valid), flows import, pytest. Tests that
+  need local artifacts (models, MLflow store) skip on a fresh checkout.
+- `docker.yml`: builds the `serve` and `pipeline` images, validates the compose file,
+  pushes to GHCR on release tags.
 - `model-gate.yml`: `scripts/check_model_gate.py` on the committed metrics, plus
   `dvc metrics diff` / `dvc params diff` against `main` in the job summary.
 
-## 8. Human feedback loop
+## 8. Orchestration (Prefect)
+
+DVC knows *what* is stale; Prefect decides *when* the pipeline runs and *what happens after
+it*. The flows live in `src/copilot/orchestration/flows.py`:
+
+| Flow | Steps | Trigger |
+|---|---|---|
+| `training-pipeline` | `dvc pull` → `dvc repro` validate, train@queue, train@priority, evaluate, rag_eval, incident_eval → quality gate → promote each **new** @challenger → re-score open tickets → drift report → optional `dvc push` | Sundays 02:00, `make pipeline` |
+| `drift-monitor` | Evidently drift report on live tickets; alert (or retrain with `--auto-retrain`) only when the live sample has ≥ 200 tickets | daily 06:00, `make drift-monitor` |
+| `feedback-retrain` | retrain on agent corrections → promotion gates | on demand, `make feedback-retrain` |
+
+Design rules:
+- Stages run sequentially: `dvc repro` holds a repository lock, and an unchanged stage is
+  skipped in under a second anyway.
+- Promotion is only attempted when `@challenger` differs from `@champion`, so a re-run with
+  nothing retrained never overwrites the last promotion record.
+- A failed quality gate fails the flow run (visible in the UI) and blocks promotion; the run
+  summary is still written to `reports/pipeline_run.json` and shown as a Prefect artifact.
+- Network steps (`dvc pull`/`push`) retry twice; DVC stages retry once.
+
+```bash
+make prefect-ui      # http://127.0.0.1:4200
+make orchestrate     # registers the schedules and waits for them (long-running)
+make pipeline        # one run now, without the scheduler
+```
+
+## 9. Containers
+
+One `Dockerfile`, two targets: `serve` (app + API, models mounted read-only) and
+`pipeline` (+ DVC, Prefect, Evidently, git). `docker compose up` starts the product;
+`docker compose --profile mlops up` adds MLflow (:5001), the Prefect server (:4200) and the
+scheduler; `docker compose --profile mlops run --rm pipeline` runs one training flow.
+
+The MLOps containers mount the project at the same absolute path as on the host: DVC needs
+the git repository, and MLflow stores artifact locations as absolute paths, so runs logged
+on the host and in a container point to the same files. `MLFLOW_TRACKING_URI` overrides
+`params.yaml` when a tracking server is used instead.
+
+The `Docker` workflow builds both targets on every push and PR, and publishes them to GHCR
+on a `v*` tag.
+
+## 10. Human feedback loop
 
 1. Agents correct routing or priority in the UI; corrections are stored in SQLite.
 2. `make retrain TASK=<queue|priority>` appends them to the training split and retrains.
