@@ -38,11 +38,13 @@ def reclassify(*, dry_run: bool = False) -> dict:
             "queue": [ticket.get("queue"), queue["label"]],
             "priority": [ticket.get("priority"), priority["label"]],
             "confidence": [ticket.get("confidence"), confidence],
+            "similarity": [ticket.get("similarity"), queue.get("similarity")],
         }
         changes.append(change)
         if not dry_run:
             repo.update_ticket_fields(ticket["ticket_id"], queue=queue["label"],
-                                      priority=priority["label"], confidence=confidence)
+                                      priority=priority["label"], confidence=confidence,
+                                      similarity=queue.get("similarity"))
     return {"updated": 0 if dry_run else len(changes), "dry_run": dry_run, "changes": changes}
 
 

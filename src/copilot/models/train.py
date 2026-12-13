@@ -38,9 +38,9 @@ from copilot.models.metrics import (
     classification_metrics,
     confusion_figure,
     confusion_rows,
-    novelty_scores,
     per_class_report,
 )
+from copilot.models.novelty import NoveltyScorer
 from copilot.utils.config import load_yaml
 from copilot.utils.lineage import lineage_tags
 from copilot.utils.mlflow_utils import setup_mlflow
@@ -329,13 +329,18 @@ def train(
                             x_train + x_val, y_train + y_val
                         )
 
+        # -- remember how familiar a ticket is, so serving can send unfamiliar ones to review
+        try:
+            model.novelty_scorer = NoveltyScorer().fit(x_train + x_val)
+        except ValueError:  # vocabulary too small (toy data)
+            model.novelty_scorer = None
+
         # -- the single test evaluation
         test_pred = model.predict(x_test)
         novelty_threshold = float(params.get("eval", {}).get("novelty_threshold", 0.6))
-        try:
-            novel = novelty_scores(x_train + x_val, x_test) < novelty_threshold
-        except ValueError:  # vocabulary too small (toy data)
-            novel = None
+        novel = None
+        if model.novelty_scorer is not None:
+            novel = model.novelty_scorer.similarity(x_test) < novelty_threshold
         test_metrics = classification_metrics(y_test, test_pred, labels=labels, novel_mask=novel)
         report = per_class_report(y_test, test_pred, labels)
 

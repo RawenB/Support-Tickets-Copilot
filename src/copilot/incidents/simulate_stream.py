@@ -52,19 +52,19 @@ def _default_replay_rate() -> float:
         return 3.0
 
 
-def _predict_queue(text: str) -> tuple[str, float]:
+def _predict_queue(text: str) -> tuple[str, float, float | None]:
     try:
         prediction = predict_module.predict(text, task="queue")
-        return str(prediction["label"]), float(prediction["confidence"])
+        return str(prediction["label"]), float(prediction["confidence"]), prediction.get("similarity")
     except FileNotFoundError:
         logger.warning(
             "Queue model artifact is missing; storing ticket as '%s' with zero confidence.",
             UNCLASSIFIED_QUEUE,
         )
-        return UNCLASSIFIED_QUEUE, 0.0
+        return UNCLASSIFIED_QUEUE, 0.0, None
     except Exception:
         logger.exception("Queue prediction failed; storing ticket as unclassified.")
-        return UNCLASSIFIED_QUEUE, 0.0
+        return UNCLASSIFIED_QUEUE, 0.0, None
 
 
 def _predict_priority(text: str) -> tuple[str, float]:
@@ -82,10 +82,11 @@ def _predict_priority(text: str) -> tuple[str, float]:
         return LOWEST_PRIORITY, 0.0
 
 
-def _predict_ticket(text: str) -> tuple[str, str, float]:
-    queue_label, queue_confidence = _predict_queue(text)
+def _predict_ticket(text: str) -> tuple[str, str, float, float | None]:
+    """Return (queue, priority, confidence, similarity) for one ticket text."""
+    queue_label, queue_confidence, similarity = _predict_queue(text)
     priority_label, priority_confidence = _predict_priority(text)
-    return queue_label, priority_label, min(queue_confidence, priority_confidence)
+    return queue_label, priority_label, min(queue_confidence, priority_confidence), similarity
 
 
 def _english_records() -> list[dict[str, Any]]:
@@ -137,6 +138,7 @@ def insert_ticket_event(
     language: str = "en",
     customer_name: str | None = None,
     confidence: float = 0.82,
+    similarity: float | None = None,
     true_queue: str | None = None,
     true_priority: str | None = None,
     spike_id: str | None = None,
@@ -159,6 +161,7 @@ def insert_ticket_event(
         "spike_id": spike_id,
         "status": "new",
         "confidence": confidence,
+        "similarity": similarity,
         "customer_name": customer_name or "Unknown customer",
         "customer_email": customer_email,
         "assigned_agent": "Unassigned",
@@ -200,12 +203,12 @@ def create_spike_cluster(
         return []
 
     target_queue = str(queue).lower()
-    prepared: list[tuple[dict[str, Any], str, str, float]] = []
+    prepared: list[tuple[dict[str, Any], str, str, float, float | None]] = []
     sample_size = min(len(records), max(200, int(count) * 50))
     for row in records[:sample_size]:
         text = f"{row.get('subject', '')} {row.get('body', '')}".strip()
-        predicted_queue, predicted_priority, confidence = _predict_ticket(text)
-        prepared.append((row, predicted_queue, predicted_priority, confidence))
+        predicted_queue, predicted_priority, confidence, similarity = _predict_ticket(text)
+        prepared.append((row, predicted_queue, predicted_priority, confidence, similarity))
         if (
             str(predicted_queue).lower() == target_queue
             and sum(1 for item in prepared if str(item[1]).lower() == target_queue) >= count
@@ -217,14 +220,14 @@ def create_spike_cluster(
     ]
     if not candidates:
         candidates = [
-            (row, target_queue, priority, confidence)
-            for row, _predicted_queue, priority, confidence in prepared
+            (row, target_queue, priority, confidence, similarity)
+            for row, _predicted_queue, priority, confidence, similarity in prepared
         ]
 
     spike_id = f"SPIKE-{start.strftime('%Y%m%d%H%M%S')}-{uuid.uuid4().hex[:6]}"
     cluster: list[dict[str, Any]] = []
     for offset in range(count):
-        row, predicted_queue, predicted_priority, confidence = candidates[
+        row, predicted_queue, predicted_priority, confidence, similarity = candidates[
             offset % len(candidates)
         ]
         drift = timedelta(minutes=offset * 5 / max(count - 1, 1))
@@ -242,6 +245,7 @@ def create_spike_cluster(
                 language=str(row.get("language") or "en"),
                 customer_name=f"Spike customer {offset + 1}",
                 confidence=confidence,
+                similarity=similarity,
                 true_queue=str(row.get("queue") or "general"),
                 true_priority=str(row.get("priority") or "medium"),
                 spike_id=spike_id,
@@ -340,7 +344,7 @@ def simulate_stream(
     inserted: list[dict[str, Any]] = []
     for row in selected:
         text = f"{row['subject']} {row['body']}"
-        queue_label, priority_label, confidence = _predict_ticket(text)
+        queue_label, priority_label, confidence, similarity = _predict_ticket(text)
         inserted.append(
             insert_ticket_event(
                 ticket_id=row["ticket_id"],
@@ -351,6 +355,7 @@ def simulate_stream(
                 customer_email=row["customer_email"],
                 language=row["language"],
                 confidence=confidence,
+                similarity=similarity,
                 true_queue=str(row.get("queue") or "general"),
                 true_priority=str(row.get("priority") or "medium"),
             )

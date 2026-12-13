@@ -2,6 +2,7 @@ routing:
   queue_field: queue
   priority_field: priority
   review_threshold: 0.70
+  review_similarity_threshold: 0.60
   fallback_route: manual_review
   priorities:
     - critical

@@ -1,4 +1,4 @@
-"""Needs review queue for low-confidence tickets."""
+"""Needs review queue for low-confidence or unfamiliar tickets."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from app.services.ticket_service import (
     format_ticket_age,
     get_active_tickets,
     get_review_threshold,
+    ticket_needs_review,
 )
 from app.ui.components import (
     confidence_bar,
@@ -31,7 +32,7 @@ def needs_review_view() -> None:
         (
             ticket
             for ticket in tickets
-            if float(ticket.get("confidence", review_threshold)) < review_threshold
+            if ticket_needs_review(ticket)
         ),
         key=lambda item: (
             float(item.get("confidence", 1.0)),

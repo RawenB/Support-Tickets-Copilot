@@ -1,6 +1,9 @@
 seed: 42
 f1_gate: 0.70
 review_threshold: 0.70
+# Tickets whose closest training ticket has TF-IDF cosine below this also go to review:
+# the models are often confidently wrong on unfamiliar tickets (see copilot.routing.review).
+review_similarity_threshold: 0.60
 language: en
 min_queue_count: 5
 split:
