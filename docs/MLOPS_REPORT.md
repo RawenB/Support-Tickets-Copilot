@@ -18,14 +18,16 @@ The ML lifecycle around it:
 | Concern | Tool | Where in the repo |
 |---|---|---|
 | Code versioning, reviews, releases | **Git + GitHub** | annotated tags `data-v*`, `model-*-v*`, `v*` |
-| Data + model versioning, pipeline | **DVC** | `dvc.yaml` (11 stages), `dvc.lock`, `params.yaml`, `.dvc/config` |
+| Data + model versioning, pipeline | **DVC** | `dvc.yaml` (13 stages), `dvc.lock`, `params.yaml`, `.dvc/config` |
 | Experiment tracking, model registry | **MLflow** | `mlflow.db`, `mlartifacts/`, `src/copilot/utils/mlflow_utils.py`, `src/copilot/registry/promote.py` |
-| Orchestration and scheduling | **Prefect** | `src/copilot/orchestration/flows.py`, `serve.py` |
-| Packaging and deployment | **Docker + Compose** | `Dockerfile` (targets `serve`, `pipeline`), `docker-compose.yml` |
-| CI/CD | **GitHub Actions** | `.github/workflows/ci.yml`, `model-gate.yml`, `docker.yml` |
+| Orchestration, scheduling, continuous training | **Prefect** | `src/copilot/orchestration/flows.py`, `serve.py` |
+| Packaging and deployment | **Docker + Compose**, GHCR registry | `Dockerfile` (targets `serve`, `pipeline`), `docker-compose.yml`, `deploy/`, `scripts/deploy.sh` |
+| CI/CD | **GitHub Actions** | `.github/workflows/ci.yml`, `model-gate.yml`, `docker.yml`, `cd.yml` |
+| Production monitoring and alerts | **Prometheus + Grafana**, structured JSON logs | `src/copilot/monitoring/telemetry.py`, `monitoring/` |
+| Analysis | **Jupyter** | `notebooks/01_eda.ipynb`, `notebooks/02_experiments.ipynb` |
 | Data validation | custom checks (27) | `src/copilot/data/validate.py` → `reports/data_validation.json` |
 | Drift monitoring | **Evidently** | `src/copilot/monitoring/drift.py` → `reports/drift_report.json` |
-| Quality | **pytest** (109 tests), **ruff** | `tests/`, `pyproject.toml` |
+| Quality | **pytest** (123 tests), **ruff** | `tests/`, `pyproject.toml` |
 
 Deployed models (MLflow registry `@champion`, version 7, git tags `model-queue-v7` and
 `model-priority-v7`):
@@ -58,9 +60,15 @@ hard part separately (see §7.3).
                  └────────────────────────────────────────────────────────────────────────────────────────────────────┘
  Prefect flow "drift-monitor" (daily): drift on live tickets ─▶ alert (or retrain) when the sample is large enough
  Prefect flow "feedback-retrain" (on demand): agent corrections ─▶ retrain ─▶ same promotion gates
+ Prefect flow "ingest-new-data": data/incoming/*.csv ─▶ validate ─▶ data/raw/batches + dvc add ─▶ training-pipeline
+ Prefect flow "continuous-training" (daily): new data / ≥ 50 corrections / degradation ─▶ the right flow above
 
  Docker:  serve image ─▶ app :8501, API :8000        pipeline image ─▶ MLflow :5001, Prefect :4200, scheduler
- GitHub:  ci.yml (lint, dvc dag, tests) · model-gate.yml (gates + metric diff on PRs) · docker.yml (build, push on v* tag)
+ GitHub:  ci.yml (lint, dvc dag, tests) · model-gate.yml (gates + metric diff on PRs) · docker.yml (build both images)
+          cd.yml (smoke test ─▶ GHCR ─▶ staging on main, production on v* after approval, auto-rollback)
+ Monitor: API ─▶ JSON logs + /metrics ─▶ Prometheus (7 alerts) ─▶ Grafana dashboard
+
+ Diagrams (Mermaid) of all of this: docs/ARCHITECTURE.md
 ```
 
 ---
@@ -134,13 +142,15 @@ hard part separately (see §7.3).
 
 ### 3.4 Prefect: orchestration (added in this iteration)
 
-- **What:** three flows (`src/copilot/orchestration/flows.py`):
+- **What:** five flows (`src/copilot/orchestration/flows.py`):
 
   | Flow | Steps | Trigger |
   |---|---|---|
   | `training-pipeline` | `dvc pull` → 6 `dvc repro` tasks → quality gate → promote each **new** challenger → re-score open tickets → drift → optional `dvc push` | cron Sunday 02:00 (Europe/Paris), `make pipeline` |
   | `drift-monitor` | Evidently report → alert, or retrain with `auto_retrain`, only if the live sample has ≥ 200 tickets | cron daily 06:00 |
   | `feedback-retrain` | retrain on agent corrections → promotion gates | on demand |
+  | `ingest-new-data` | validate each CSV dropped in `data/incoming/` (columns, labels, language, empty text, duplicates) → accepted: `data/raw/batches/` + `dvc add` (new data version) → `training-pipeline`; rejected: `data/incoming/rejected/` with a reasons file | on demand, or by CT |
+  | `continuous-training` | checks four triggers (new data, ≥ 50 new agent corrections, drift on ≥ 200 live tickets, live accuracy < 0.70 on ≥ 50 reviewed) and runs the matching flow; degradation without new labels only alerts. Decision in `reports/ct_decision.json` | cron daily 07:00 |
 
 - **Why an orchestrator on top of DVC:** DVC knows *what* is stale, but it has no schedule,
   no retries, no conditional "promote only if the gate passed", no post-deployment steps
@@ -193,12 +203,28 @@ hard part separately (see §7.3).
 
 | Workflow | Runs on | Does |
 |---|---|---|
-| `ci.yml` | every push and PR | ruff; `dvc dag` (pipeline definition valid); flows import and build their schedules; 109 tests (data-dependent ones skip on a fresh checkout) |
+| `ci.yml` | every push and PR | ruff; `dvc dag` (pipeline definition valid); flows import and build their schedules; 123 tests (data-dependent ones skip on a fresh checkout) |
 | `model-gate.yml` | push and PR to `main` | `scripts/check_model_gate.py` on the committed metrics; on PRs, `dvc metrics diff` and `dvc params diff` vs `main` in the job summary |
 | `docker.yml` | every push and PR; tags `v*` | builds `serve` and `pipeline` images (GitHub Actions layer cache), validates the compose file; on a release tag pushes both to GHCR |
 
 **Why:** the model gate makes "a PR cannot merge a model below the bar" a rule, not a habit.
 The Docker job catches a broken dependency pin before it reaches a server.
+
+### 3.6b CD: staging, production, rollback
+
+`cd.yml` builds the serving image and **smoke-tests the running container** on every push
+(`/health` reports the environment, Swagger `/docs` and `/openapi.json` are served, missing
+key → 401, no models → clean 503 that is counted in `/metrics` and logged). On `main` it
+publishes `ghcr.io/<owner>/support-copilot:staging` and deploys to **staging**; on a `v*` tag
+it publishes `:prod` / `:<tag>` and deploys to **production** after a manual approval (GitHub
+environment with required reviewers). Deploy jobs run `scripts/deploy.sh` on a self-hosted
+runner on the deployment host, enabled by the `DEPLOY_ENABLED` repository variable.
+
+`scripts/deploy.sh <env>` keeps the replaced image as `<env>-previous`, health-checks the new
+one (`status: ok` and the right environment within 120 s) and **rolls back automatically**;
+`make deploy-rollback ENV=prod` does it by hand. Environments: dev (local), staging
+(:18501/:18000), prod (:8501/:8000 + monitoring), each its own compose project and database.
+Tested: a deliberately broken image was rolled back automatically. Guide: `docs/DEPLOYMENT.md`.
 
 ### 3.7 Evidently: drift monitoring
 
@@ -206,6 +232,18 @@ The Docker job catches a broken dependency pin before it reaches a server.
 on subject length, body length, predicted queue and priority (Evidently's data drift
 preset; a PSI fallback if Evidently fails). Output: `reports/drift_report.json`, shown on
 the admin "Data & drift" page and consumed by the `drift-monitor` flow.
+
+### 3.8 Prometheus and Grafana: production monitoring
+
+The API logs every prediction and every error as a JSON line (`logs/predictions.jsonl` and
+stdout; the ticket text is never logged) and exposes `/metrics`: request counts, latency
+histogram, errors by status, predicted label counts, confidence, review share, the served
+model's offline F1 and registry version, drift state, and **live accuracy computed from agent
+confirmations and corrections**. Prometheus scrapes it every 15 s and evaluates 7 alert rules
+whose thresholds are the training gates (API down, 5xx > 5 %, p95 > 1 s, review share > 50 %,
+drift on ≥ 200 tickets, live accuracy < 0.70, served model below the gates). Grafana shows a
+provisioned 20-panel dashboard. Figures and the retraining procedure:
+`docs/MONITORING_REPORT.md`.
 
 ---
 
@@ -253,6 +291,9 @@ contains no `critical` or `very_low` tickets.
 4. **Per-class reports and confusion matrices** for every champion (DVC plots, MLflow
    artifacts).
 5. **Fixed seed** (`seed: 42`) for splits, models and samples.
+6. **Cross-validation of the final recipe.** 5-fold stratified CV on train + val (DVC stage
+   `cross_validate`, MLflow experiment `support-copilot-cv`) measures how stable the score is
+   across partitions (§7.0).
 
 ---
 
@@ -394,6 +435,35 @@ the lowest recall, 0.78).
 
 ## 7. Other evaluations
 
+### 7.0 Cross-validation of the champion recipe
+
+`python -m copilot.models.cross_validate --task <task>` (`make cv`, DVC stage
+`cross_validate@<task>`): the train + val pool (20,184 tickets) is split into 5 stratified
+folds; in each, every ensemble member is refit on 4 folds, the champion's blend weights are
+applied, and the 5th fold is scored. The test split is not used. One MLflow parent run per task,
+one nested run per fold; `reports/cv_<task>.json`; plots in `notebooks/02_experiments.ipynb`.
+
+| Task | CV macro F1 (5 folds) | CV novel macro F1 | Best single member (CV) | Val (training run) | Held-out test | MLflow run |
+|---|---|---|---|---|---|---|
+| queue | **0.775 ± 0.007** | 0.421 ± 0.007 | 0.754 (knn_char) | 0.781 | 0.823 | `3caa3f95` |
+| priority | **0.793 ± 0.006** | 0.510 ± 0.011 | 0.780 (knn_char) | 0.810 | 0.847 | `e9b1c68e` |
+
+Reading:
+- The standard deviation is under one F1 point: the result does not depend on a lucky split.
+- The ensemble beats its best single member in every fold.
+- CV agrees with the **validation** score of the training run; the held-out **test** score is
+  higher because the production model's memory is refit on train + val (25 % more past
+  tickets), so fewer test tickets are novel (31 % vs ~38 % in a CV fold). The CV figure is the
+  conservative estimate.
+
+### 7.0b Confidence and the review threshold
+
+On the 500 replayed test tickets, 56.8 % have both confidences ≥ 0.70: those are right
+**99.3 %** (queue) and **98.9 %** (priority) of the time. The 43.2 % below the threshold are
+right only 46.8 % / 56.0 % of the time and go to an agent. This justifies `review_threshold`
+= 0.70 and gives the production baseline for the *ManyLowConfidencePredictions* alert
+(`docs/MONITORING_REPORT.md`).
+
 ### 7.1 RAG (grounded reply drafts)
 
 The retriever embeds the ticket with `all-MiniLM-L6-v2`, searches a FAISS index over 25 FAQ
@@ -481,6 +551,7 @@ make metrics BASE=v0.1.0            # metric deltas between two releases
 make plots  BASE=v0.1.0             # confusion matrices + curves side by side
 make mlflow-ui                      # every run, param, curve and artifact
 make pipeline                       # the full orchestrated lifecycle
+make from-scratch                   # no DVC remote: Hugging Face download (md5-checked) -> every stage
 docker compose --profile mlops up --build   # the same, in containers, with UIs
 ```
 
@@ -497,13 +568,17 @@ docker compose --profile mlops up --build   # the same, in containers, with UIs
 - **Memory models grow with the data** (≈ 250 MB per task).
 - **Local infrastructure:** the DVC remote is a local folder and MLflow uses SQLite. For a
   team, both move to shared storage (S3/MinIO, a Postgres-backed MLflow server). The code
-  already reads `MLFLOW_TRACKING_URI` and the DVC remote is one line in `.dvc/config`.
+  already reads `COPILOT_MLFLOW_TRACKING_URI` and the DVC remote is one line in `.dvc/config`.
 - **CI cannot retrain:** GitHub runners do not have the data (local DVC remote). With a
   cloud remote, the weekly Prefect run could equally be a scheduled GitHub Actions job.
+- **Alerts are not routed:** Prometheus evaluates them and Grafana lists them; an
+  Alertmanager with an e-mail or Slack receiver is the next step.
+- **One host:** staging and prod run on the same Docker host, separated by compose project,
+  ports and volumes.
 
 ---
 
-## Appendix: demo script (about 5 minutes)
+## Appendix: demo script (about 5 minutes; the full 10-minute script is docs/PRESENTATION_GUIDE.md)
 
 1. `make pipeline`: show DVC skipping up-to-date stages, the gate passing, and promotion
    skipped with "no new challenger".

@@ -1,15 +1,14 @@
-# MLOps presentation guide
+# MLOps presentation guide: the 10-minute live demo
 
-How to run, show and explain each part of the MLOps stack, live. Every command below was
-run on this machine before being written here. Each step gives:
+The demo follows the order the brief asks for: **ingestion → training → deployment →
+prediction → monitoring**. Each step gives:
 
-- **Run:** what you type.
-- **Show:** what is on screen, and where (terminal, browser, editor, GitHub).
-- **Say:** what to explain, in a few sentences.
-- **Code:** the files to open if asked.
-- **Role:** the step's job in the lifecycle.
+- **Run:** what you type (tab 3 unless stated).
+- **Show:** what is on screen, and where.
+- **Say:** what to explain.
+- **Code:** the files to open if the jury asks.
 
-Total: about 15 minutes. Steps marked *(optional)* can be dropped if time is short.
+Every command below was run on this machine before being written here.
 
 ---
 
@@ -20,350 +19,205 @@ Total: about 15 minutes. Steps marked *(optional)* can be dropped if time is sho
 ```bash
 cd "/Users/rawen/Documents/4ING/tickets copilot"
 source .venv/bin/activate
-git switch mlops/orchestration      # or main, once the PR is merged
-dvc status                          # must say: Data and pipelines are up to date
-make test                           # 109 passed
+git switch mlops/orchestration         # or main, once merged
+dvc status                             # "Data and pipelines are up to date"
+make test                              # all green
+grep -q COPILOT_API_KEY .env || echo "COPILOT_API_KEY=$(python -c 'import secrets; print(secrets.token_urlsafe(32))')" >> .env
+make docker-build                      # serving image
+make deploy-prod                       # prod on :8501/:8000 + Prometheus :9090 + Grafana :3000
+make deploy-staging                    # staging on :18501/:18000
 ```
 
-For the Docker part, the API container needs a key in `.env` (the local API does not):
+### 15 minutes before: 4 terminal tabs (`source .venv/bin/activate` in each)
 
-```bash
-echo "COPILOT_API_KEY=$(python -c 'import secrets; print(secrets.token_urlsafe(32))')" >> .env
-docker compose build                # and: make docker-build-pipeline
-```
+| Tab | Command | Browser |
+|---|---|---|
+| 1. MLflow | `make mlflow-ui` | http://127.0.0.1:5001 |
+| 2. Prefect | `make prefect-ui` | http://127.0.0.1:4200 |
+| 3. Demo | `export PREFECT_API_URL=http://127.0.0.1:4200/api` | (your typing tab) |
+| 4. Spare | | |
 
-### 15 minutes before: open 4 terminal tabs
+`PREFECT_API_URL` makes flow runs from tab 3 appear in the Prefect UI of tab 2.
 
-Run `source .venv/bin/activate` in every tab.
+Browser tabs, in demo order: Prefect UI · MLflow UI · GitHub → Actions (latest **CD** run) ·
+http://localhost:8000/docs · http://localhost:3000 (Grafana) · http://localhost:9090/alerts.
 
-| Tab | Command | Leave running | Browser |
-|---|---|---|---|
-| 1. MLflow | `make mlflow-ui` | yes | http://127.0.0.1:5001 |
-| 2. Prefect | `make prefect-ui` | yes | http://127.0.0.1:4200 |
-| 3. Demo | `export PREFECT_API_URL=http://127.0.0.1:4200/api` | (your typing tab) | |
-| 4. App | nothing yet | | http://localhost:8501 later |
+Editor: pin `docs/ARCHITECTURE.md` (Markdown preview shows the Mermaid diagrams),
+`dvc.yaml`, `params.yaml`, `src/copilot/orchestration/flows.py`, `.github/workflows/cd.yml`,
+`scripts/deploy.sh`, `monitoring/prometheus/alerts.yml`.
 
-`PREFECT_API_URL` makes your flow runs appear in the Prefect UI started in tab 2.
-
-Browser tabs to open in advance:
-1. MLflow UI
-2. Prefect UI
-3. the GitHub repo: Actions page, and the latest successful CI and Docker runs
-4. `dvc_plots/index.html` (created in step 2)
-
-In your editor, pin `dvc.yaml`, `params.yaml`, `src/copilot/orchestration/flows.py`,
-`src/copilot/registry/promote.py`, `Dockerfile`, `docker-compose.yml`, and
-`.github/workflows/`.
-
-**Ports:** the local MLflow (5001) and Prefect (4200) use the same ports as their Docker
-versions. Stop tabs 1 and 2 (Ctrl+C) before step 8.
+Prepare the demo batches: `python scripts/make_demo_batch.py` (writes 2 CSVs in `data/incoming/`).
 
 ---
 
-## Step 0: the big picture (1 min)
+## 0. Architecture (45 s)
 
-**Show:** the lifecycle diagram in `docs/MLOPS_REPORT.md` §2 (or your slide).
+**Show:** `docs/ARCHITECTURE.md` preview, first diagram (or the slide).
 
-**Say:** "Each tool answers one question:
-- Git: which code.
-- DVC: which data, and what is stale.
-- MLflow: which experiment was best, and which model is deployed.
-- Prefect: when the pipeline runs and what happens after.
-- Docker: where it runs.
-- GitHub Actions: nothing below the bar gets merged."
+**Say:** "Five boxes: data versioned by DVC; training tracked in MLflow; Prefect decides when
+things run; a Docker image serves the API; Prometheus and Grafana watch it. GitHub Actions
+covers CI, CD to staging and production, and Prefect covers continuous training."
 
 ---
 
-## Step 1: Git and release tags (1 min)
+## 1. Ingestion of new data (1 min 30)
 
 **Run:**
 ```bash
-git log --oneline -8
-git tag -n1
+ls data/incoming/                                        # demo_valid_batch.csv, demo_invalid_batch.csv
+python -m copilot.orchestration.flows ingest --no-retrain
+cat data/incoming/rejected/demo_invalid_batch.csv.reasons.json
+git diff --stat data/raw/batches.dvc                     # the data version changed
 ```
 
-**Show:** terminal. Point at `data-v2`, `model-queue-v7`, `v0.2.0`.
+**Show:** the terminal, then the `ingest-new-data` run in the Prefect UI (one
+`validate-batch` task per file, the summary artifact).
 
-**Say:** "Git stores code, and pointers to data and models, not the files themselves. Each
-release tag bundles one data version and one model version per task. The tag message
-records the MLflow run id and the test score."
+**Say:** "New labelled tickets arrive as CSV files. The flow validates each one: columns,
+blank text, labels, priority values. The broken file is rejected with its reasons; the valid
+one lands in `data/raw/batches/` and is versioned with `dvc add`, so the dataset has a new hash
+that git pins. The DVC `ingest` stage appends the batches to the base corpus."
 
-**Code:** `scripts/release.py`. It refuses to tag if the tree is dirty or `dvc status` is
-not clean, so every tag can be rebuilt.
-
-**Role:** traceability. Any version shipped can be named and restored.
-
----
-
-## Step 2: DVC, the pipeline and data versioning (3 min)
-
-**2a. The pipeline graph**
+Then the continuous-training decision:
 
 ```bash
-dvc dag
+make ct-dry-run
 ```
 
-**Show:** the terminal graph, then `dvc.yaml` in the editor (the `train` stage with
-`foreach: [queue, priority]`, its `deps`, `params` and `outs`).
+**Say:** "Every day this check decides: new data → ingest and retrain; 50 new agent
+corrections → retrain on them; drift or an accuracy drop without new labels → only an alert,
+because retraining on the same labels cannot fix drift."
 
-**Say:** "11 stages. Each one declares its code, data and parameters. DVC hashes all of
-them in `dvc.lock`, so it knows exactly what is stale."
-
-**2b. Live: DVC detects a change (the best moment of this step)**
-
-Open `configs/train_queue.yaml` and change `char: {k: 15, power: 10}` to `k: 20`. Save.
-
-```bash
-dvc status          # only train@queue is stale
-dvc params diff     # train.knn.char.k  15 -> 20
-git checkout -- configs/train_queue.yaml   # revert
-dvc status          # up to date again
-```
-
-**Say:** "I changed one hyper-parameter of the queue model. DVC flags only that stage,
-not the data stages and not the priority model. `dvc repro` would retrain just that."
-
-**2c. Compare two releases**
-
-```bash
-make compare BASE=v0.1.0
-make plots BASE=v0.1.0      # then open dvc_plots/index.html in the browser
-```
-
-**Show:** queue macro F1 0.711 → 0.823, priority 0.734 → 0.847. In the browser, the
-confusion matrices of both versions side by side.
-
-**Say:** "Metrics are committed to git, so any two commits can be compared. CI posts this
-same diff on every pull request."
-
-**Code:** `dvc.yaml`, `dvc.lock`, `params.yaml`, `configs/train_*.yaml`, `.dvc/config`
-(the remote).
-
-**Role:** reproducible data and pipeline, incremental rebuilds, and comparison of
-experiments.
+**Code:** `flows.py` → `validate_batch`, `ingest_new_data`, `continuous_training`;
+`params.yaml` → `ct:`.
 
 ---
 
-## Step 3: data validation (1 min, optional)
-
-**Show:** `reports/data_validation.json` in the editor (`"passed": true`, `"n_checks": 27`)
-and `reports/data_audit.json` (61,765 raw → 16,622 / 3,562 / 3,562).
-
-**Say:** "Before training, 27 checks run: no blank fields, no duplicates, and no leakage
-between train, validation and test. One failure stops the pipeline."
-
-**Code:** `src/copilot/data/validate.py`, `src/copilot/data/pipeline.py`.
-
-**Role:** a quality gate on the data, before any model is trained.
-
----
-
-## Step 4: MLflow, experiments and the registry (3 min)
-
-**Show, in the browser at http://127.0.0.1:5001:**
-
-1. **Experiments** → `support-copilot-queue`. Show the list of runs:
-   - the early linear models,
-   - `queue-distilbert` (0.28),
-   - `queue-roberta-base-finetune (stopped)` (0.33),
-   - the 16 Nov `queue-train` parent.
-2. Expand the latest `queue-train` parent run (0525a2f7). Select its 5 child runs →
-   **Compare** → show `val_macro_f1`: tfidf 0.704, knn_char 0.752, knn_word 0.747,
-   knn_embedding 0.703, ensemble 0.781.
-3. Open the parent run:
-   - **Parameters:** the full config.
-   - **Metrics:** `test_macro_f1` 0.823 and `test_novel_macro_f1` 0.469.
-   - **Tags:** `git_commit` and `data_fingerprint`. This is lineage.
-   - **Artifacts:** confusion matrix PNG, and the pyfunc model.
-4. **Models** → `support-copilot-queue` → versions 1 to 7. Show the aliases on the
-   versions: `@champion` v7, `@challenger` v7, `@previous_champion` v5.
-
-**Say:**
-- "75 runs. We kept failures like DistilBERT and RoBERTa as evidence: they lost to a
-  nearest-neighbour approach because 69 % of test tickets are paraphrases of a known
-  ticket."
-- "Training only moves `@challenger`. `@champion` moves only through the promotion gates."
-- "Each run records the git commit and the data fingerprint, so we know exactly what
-  produced it."
-
-**Code:** `src/copilot/models/train.py` (parent and child runs), `src/copilot/utils/lineage.py`
-(tags), `src/copilot/utils/mlflow_utils.py`.
-
-**Role:** experiment tracking and the deployment state of the models.
-
----
-
-## Step 5: quality gates and promotion (1.5 min)
+## 2. Training and experiment tracking (2 min 30)
 
 **Run:**
-```bash
-make gate
-```
-
-**Show:** the table and "Model gate passed". Then `reports/promotion_queue.json` in the
-editor: `promoted: true`, challenger v7 at 0.823 against incumbent v5 at 0.711.
-
-**Say:** "Three rules for promotion:
-- macro F1 at least 0.70,
-- at least 0.40 on novel tickets, the ones with no near-duplicate in training,
-- no regression above 0.005 against the current champion.
-
-Registry version 6 had a better overall score than v5, 0.748, but only 0.374 on novel
-tickets, so it was never promoted. Rollback is a single alias swap: `make rollback`."
-
-**Do not run** `make promote` or `make rollback` live. They change the real registry, and
-v7 is already champion.
-
-**Code:** `scripts/check_model_gate.py` (also run in CI), `src/copilot/registry/promote.py`,
-`params.yaml` (`f1_gate`, `promotion:`).
-
-**Role:** governance. A model only reaches users if it clears explicit, versioned rules.
-
----
-
-## Step 6: Prefect, the orchestrator (3 min)
-
-**6a. One full pipeline run** (tab 3, with `PREFECT_API_URL` exported)
-
 ```bash
 make pipeline
 ```
 
-It takes about 10 seconds when nothing is stale.
+**Show:** the terminal: DVC re-runs `ingest`, `clean`, `dedupe` because the raw data changed;
+the demo batch only repeats known tickets, so after deduplication the data is identical and
+**every later stage is skipped**; the quality gate passes; promotion says "no new challenger".
+Then the run's task timeline in the Prefect UI.
 
-**Show:** in the terminal, each task logs `Finished in state Completed()`, then
-`Model gate passed` and `promoted any: False`. Then in the Prefect UI
-(http://127.0.0.1:4200) → **Runs** → the newest run:
-- **Graph:** the task chain, `dvc repro validate` → … → `quality-gate` →
-  `registry-state` → `drift-check`.
-- **Logs:** the DVC output of each stage.
-- **Artifacts:** the markdown summary: stages, gate, promotion skipped ("no new
-  challenger"), drift.
+**Say:** "`dvc.yaml` declares 13 stages with their code, data and params; DVC only re-runs
+what changed. Prefect wraps it with retries, the quality gate, promotion, re-scoring and the
+drift check. One command rebuilds everything from nothing: `make from-scratch` downloads the
+data from Hugging Face, checks its md5 against DVC and runs every stage."
 
-**Say:** "DVC is the build system: it knows what is stale and skips it. Prefect is the
-orchestrator: it decides when to run, retries network steps, and promotes only if the gate
-passed and there is a new model. Then it re-scores the open tickets and checks drift. Here
-nothing changed, so every stage was skipped and nothing was promoted. Calling promotion
-anyway would have overwritten the real promotion record, and a test prevents that."
+**Show (MLflow, tab 1):**
+1. Experiment `support-copilot-queue`: the v7 parent run → its 5 child runs → *Compare*:
+   tfidf_sgd 0.70, knn_char 0.75, knn_word 0.75, knn_embedding 0.70, **ensemble 0.78** (val).
+2. Experiment `support-copilot-cv`: 5 nested fold runs, macro F1 **0.775 ± 0.007** (queue).
+3. *Models* → `support-copilot-queue`: aliases `@champion`, `@challenger`, `@previous_champion`.
 
-**6b. The schedules** *(optional)*
+**Say:** "Candidates are chosen on validation, the test set is used once. Test macro F1 is
+0.82 on queue and 0.85 on priority, but 69 % of test tickets paraphrase a training ticket, so we
+also report novel tickets, 0.47 and 0.55, and the promotion gate checks both. 5-fold
+cross-validation shows the score is stable to under one point."
 
-```bash
-make orchestrate        # Ctrl+C after the UI shows the deployments
-```
-
-**Show:** Prefect UI → **Deployments**:
-- `weekly-retrain`: Sunday 02:00,
-- `daily-drift`: 06:00,
-- `on-demand`: feedback retraining.
-
-**6c. Drift monitor**
-
-```bash
-make drift-monitor
-```
-
-**Show:** the log line "Drift flagged on only 53 live tickets (< 200): recorded, no action".
-
-**Say:** "Evidently compares live tickets with the training data. 53 tickets is too few to
-trust, so the flow records the result and does not retrain. Over 200, it alerts."
-
-**Code:** `src/copilot/orchestration/flows.py` (the three flows, `@task` / `@flow`),
-`src/copilot/orchestration/serve.py` (schedules), `src/copilot/monitoring/drift.py`,
-`tests/test_orchestration.py` (7 tests of the decisions).
-
-**Role:** automation, scheduling, retries, run history, and the link between training and
-serving.
+*(If asked)* `notebooks/02_experiments.ipynb`: candidate chart, CV plot, confidence curve.
+`notebooks/01_eda.ipynb`: class imbalance, near-duplicates.
 
 ---
 
-## Step 7: the product using the model (1 min, optional)
+## 3. Deployment (2 min)
 
-Tab 4:
+**Show:** GitHub → Actions → latest **CD** run: *build-and-smoke-test* (the container is
+started and `/health`, `/docs`, `/metrics`, 401 and 503 are checked), then publish to GHCR.
+
+**Say:** "A push to `main` publishes the image as `:staging` and deploys staging. A `v*` tag
+publishes `:prod` and waits for a manual approval before deploying production. The deploy job
+runs on our machine through a self-hosted runner."
+
+**Run:**
 ```bash
-make demo        # http://localhost:8501, demo admin, no sign-in
+make deploy-staging
+cat deploy/history-staging.log
 ```
 
-**Show:** the Inbox (queue, priority and confidence per ticket), Needs review (below 0.70
-confidence), and the admin page **Models & versions** (champion v7, read from MLflow).
+**Show:** `deploying … to staging`, the health line with `"environment":"staging"`, `deploy ok`.
 
-Or the API, in tab 3:
-```bash
-make api &       # then:
-curl -s -X POST localhost:8000/predict -H "Content-Type: application/json" \
-  -d '{"subject":"Invoice charged twice","body":"I was billed twice this month, please refund."}'
-```
+**Say:** "Staging and production are separate compose projects with their own ports and
+databases. Each deploy keeps the previous image; if `/health` is not ok within two minutes it
+rolls back on its own. We tested it with a broken image: the log shows `deploy FAILED` then
+`automatic rollback ok`. By hand: `make deploy-rollback ENV=prod`. For models, the rollback is
+an MLflow alias swap: `make rollback TASK=queue`."
 
-Tested answer: `billing_and_payments` at 0.99 confidence, priority `high`.
-
-**Role:** shows the champion model actually serving predictions, with human review.
+**Code:** `.github/workflows/cd.yml`, `scripts/deploy.sh`, `deploy/*.env`, `Dockerfile` (targets).
 
 ---
 
-## Step 8: Docker (2 min)
+## 4. Prediction (1 min 30)
 
-Stop tabs 1 and 2 first (Ctrl+C), because the containers use the same ports.
+**Show:** http://localhost:8000/docs (production API, Swagger).
 
-```bash
-docker compose --profile mlops up -d
-docker compose --profile mlops ps
+**Run in Swagger:** *Authorize* → paste `COPILOT_API_KEY` from `.env` → `POST /predict` →
+*Try it out*:
+
+```json
+{"subject": "Charged twice", "body": "My card was billed two times for the same invoice this month."}
 ```
 
-**Show:**
-- `ps`: app, api, mlflow, prefect and orchestrator, all "Up".
-- Browser: the app on :8501, MLflow on :5001 (same 75 runs), Prefect on :4200
-  (deployments registered by the orchestrator container).
-- One training run inside a container:
-  ```bash
-  docker compose --profile mlops run --rm pipeline
-  ```
-  Then the new run appears in the containerised Prefect UI.
+**Show:** `queue`, `priority`, the two confidences, `needs_review`, and the `x-request-id`
+response header. Then `GET /health`: `"environment": "prod"`, `"version": "0.4.0"`.
 
-**Say:**
-- "One Dockerfile, two images. `serve` holds the app and API, with models mounted
-  read-only, so one image serves any model version. `pipeline` adds DVC, Prefect and
-  MLflow."
-- "The pipeline container ran the same DVC pipeline and found everything up to date. Same
-  hashes, so the same environment."
-- "MLflow stores absolute paths, so the project is mounted at the same path inside the
-  containers."
+**Say:** "Below 0.70 confidence the ticket goes to an agent. That threshold is measured:
+above it the model is right 99 % of the time, below it about 50 %. Every prediction is logged as
+one JSON line with the request id, labels, confidences and latency, but never the text."
 
-**Afterwards:** `docker compose --profile mlops stop` (not `down -v`, which would delete
-the ticket database volume).
+**Run:** `docker compose -p copilot-prod logs api --tail 3`
 
-**Code:** `Dockerfile` (`base`, `pipeline`, `serve` stages), `docker-compose.yml`
-(`x-pipeline` anchor, `mlops` profile), `docker/entrypoint.sh`.
-
-**Role:** reproducible environments for training and serving, and a one-command start.
+*(Optional, 20 s)* http://localhost:8501: the agent console.
 
 ---
 
-## Step 9: GitHub Actions, CI/CD (1.5 min)
+## 5. Monitoring (2 min)
 
-**Show, in the browser, the repo's Actions tab:**
-- **CI** (`ci.yml`): ruff → `dvc dag` → flows import → 109 tests (95 pass, 14 need data and
-  skip on GitHub).
-- **Docker** (`docker.yml`): two parallel jobs, `build (serve)` and `build (pipeline)`.
-- **Model gate** (`model-gate.yml`): on the pull request into `main`, the job summary shows
-  the gate table and `dvc metrics diff` against `main`.
+**Run:**
+```bash
+python scripts/send_traffic.py --n 80
+```
 
-**Say:**
-- "Every push is linted, tested, and both images are built. A broken dependency fails here,
-  not on a server."
-- "On a PR to `main`, the model gate blocks a model below the bar and shows the metric
-  change."
-- "On a release tag, the images are published to GitHub Container Registry."
+**Show (Grafana, http://localhost:3000 → *Support Copilot*):**
+- *Model quality*: served F1 0.82 / 0.85, novel F1, registry version 7, live accuracy.
+- *Traffic and latency*: requests/s, p95 latency, errors (the 3 invalid requests).
+- *Predictions*: queue mix, mean confidence against the dashed 0.70 line, review share.
+- *Data drift*: drift flag, drifted share, number of live tickets.
 
-**Code:** `.github/workflows/ci.yml`, `model-gate.yml`, `docker.yml`.
+**Show (Prometheus, http://localhost:9090/alerts):** the 7 rules, green or pending.
 
-**Role:** continuous integration and delivery.
+**Say:** "Prometheus scrapes `/metrics` every 15 seconds. The alert thresholds are the training
+gates: served model below F1 0.70 or novel F1 0.40, live accuracy from agent corrections below
+0.70, more than half the tickets going to review, drift on at least 200 live tickets, errors,
+latency. Drift is computed daily by Evidently; today it flags drift on 53 tickets, which we
+deliberately ignore below 200. When an alert is backed by new labels, the continuous-training
+flow retrains, and the new model must pass the same gates before it becomes champion."
+
+**Code:** `src/copilot/monitoring/telemetry.py`, `monitoring/prometheus/alerts.yml`,
+`docs/MONITORING_REPORT.md`.
 
 ---
 
-## Step 10: reproducibility, in one sentence (30 s)
+## 6. Close (15 s)
 
-**Say, without running it:** "`git checkout v0.2.0 && dvc pull` restores the exact data
-and models of that release, and `dvc repro` rebuilds only what is missing."
+"Every number shown is reproducible: `git checkout v0.2.0 && dvc pull` restores a release,
+`make from-scratch` rebuilds it from the public dataset."
+
+---
+
+## After the demo: undo the demo batch
+
+```bash
+git checkout data/raw/batches.dvc && dvc checkout data/raw/batches
+rm -rf data/incoming
+dvc repro validate        # back to "Data and pipelines are up to date"
+```
 
 ---
 
@@ -371,17 +225,19 @@ and models of that release, and `dvc repro` rebuilds only what is missing."
 
 | Question | Short answer |
 |---|---|
-| Why DVC and MLflow, both? | DVC versions files and the pipeline (what produced this file). MLflow compares attempts and holds the deployment state (aliases). They answer different questions. |
-| Why Prefect and not Airflow? | Python decorators on existing functions, no separate scheduler, webserver and database to run, works on Python 3.9. Airflow is heavy for two scheduled flows. |
-| Why do you need an orchestrator if DVC has a pipeline? | DVC has no schedule, retries or conditional logic (promote only if the gate passes), and no post-deployment steps or run history. |
-| Why kNN and not a transformer? | Measured, not assumed: DistilBERT 0.28 and RoBERTa 0.33 val F1 against 0.78 for the ensemble. 69 % of test tickets are paraphrases of training tickets, which lookup exploits directly. |
-| Is 0.823 inflated by duplicates? | Partly, which is why we report novel tickets separately (0.469) and gate on them. Exact duplicates cannot cross splits (group-aware split, leakage checks). |
+| Why DVC and MLflow, both? | DVC versions files and the pipeline (what produced this file). MLflow compares attempts and holds the deployment state (aliases). |
+| Why Prefect and not Airflow? | Python decorators on existing functions, no separate scheduler, webserver and database, works on Python 3.9. Airflow is heavy for a handful of scheduled flows. |
+| Why an orchestrator if DVC has a pipeline? | DVC has no schedule, retries, conditional logic (promote only if the gate passes), post-deployment steps or run history. |
+| Why kNN and not a transformer? | Measured: DistilBERT 0.28 and RoBERTa 0.33 val F1 against 0.78 for the ensemble. Most tickets paraphrase earlier ones, which lookup exploits directly. |
+| Is 0.823 inflated by duplicates? | Partly, so novel tickets are reported separately (0.469) and gated. Exact duplicates cannot cross splits. CV gives a conservative 0.775. |
+| Why is CV lower than test? | For the test score the memory is refit on train + val (25 % more tickets), so fewer test tickets are novel (31 % vs 38 %). CV matches the validation score. |
 | How do you avoid test-set overfitting? | Selection on validation; the test set is used once, for the winner only. |
-| What happens if a new model is worse? | The gate rejects it, the reason is written to `reports/promotion_*.json` and tagged on the registry version, and the flow run shows it. |
-| How do you roll back? | `make rollback TASK=queue`: an alias swap to `@previous_champion`, no retraining. |
-| What does drift monitoring do? | Evidently compares live tickets with the training split daily, and alerts only on a sample of at least 200. |
-| Can someone reproduce your results? | `git checkout <tag> && dvc pull && dvc repro`; the pipeline gave the same result in Docker. |
-| What would you change for production? | Shared storage: an S3 or MinIO DVC remote and a Postgres-backed MLflow server. The code already reads `MLFLOW_TRACKING_URI`. Then retraining could run in CI. |
+| What happens if a new model is worse? | The gate rejects it; the reason is in `reports/promotion_*.json` and on the registry version; the flow run is red. |
+| How do you roll back? | Image: `make deploy-rollback ENV=prod` (automatic on a failed health check). Model: `make rollback TASK=queue`, an alias swap. |
+| When do you retrain? | Weekly full pipeline; daily CT check on new data, new corrections, drift and live accuracy. Without new labels it only alerts. |
+| How do you know the model is still good in production? | Live accuracy from agents' confirmations and corrections, the review share, and drift, all in Grafana with alerts. |
+| Where are the environments? | dev (local), staging (:18501/:18000), prod (:8501/:8000), each its own compose project, config in `deploy/`. |
+| What would you change for real production? | Shared storage (S3/MinIO DVC remote, Postgres-backed MLflow, `COPILOT_MLFLOW_TRACKING_URI`), Alertmanager to e-mail or Slack, a separate production host. |
 
 ---
 
@@ -389,9 +245,11 @@ and models of that release, and `dvc repro` rebuilds only what is missing."
 
 | Symptom | Fix |
 |---|---|
-| `make pipeline` runs, but nothing appears in the Prefect UI | In that tab: `export PREFECT_API_URL=http://127.0.0.1:4200/api` |
-| `make pipeline` fails: "Can't connect to Prefect API" | The Prefect UI is not running: `unset PREFECT_API_URL` (it then runs without a server) or restart tab 2 |
-| "Address already in use" on 5001 or 4200 | The local UI and the Docker UI are both running: stop one |
-| The Docker API container exits | `COPILOT_API_KEY` missing in `.env` (see "Before the presentation") |
-| `dvc status` is not clean before the demo | A file was edited: `git status`, revert the change, or run `make pipeline` |
-| An MLflow page is slow | The first load reads the SQLite store; reload once |
+| Nothing appears in the Prefect UI | In that tab: `export PREFECT_API_URL=http://127.0.0.1:4200/api` |
+| "Can't connect to Prefect API" | Prefect UI not running: `unset PREFECT_API_URL` (runs without a server) or restart tab 2 |
+| `deploy.sh`: "COPILOT_API_KEY is not set" | Add it to `.env` (see "The day before") |
+| Swagger returns 401 | *Authorize* with the key from `.env` |
+| Grafana panels empty | Run `python scripts/send_traffic.py`; panels use 5-minute windows |
+| `ingest` says "No new batch" | `python scripts/make_demo_batch.py` again |
+| Port already in use (8000, 8501, 3000) | Another stack is up: `docker compose -p copilot-prod stop` or `docker compose stop` |
+| `dvc status` not clean before the demo | `git status`, revert the change, or `make pipeline` |

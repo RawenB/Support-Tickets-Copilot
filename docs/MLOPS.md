@@ -25,6 +25,11 @@ dvc pull          # data + model artifacts from the DVC remote
 dvc repro         # re-runs only the stages whose code, data or params changed
 ```
 
+No DVC remote at hand (e.g. a fresh clone on another machine)? `make from-scratch` downloads
+the raw corpus from Hugging Face (its md5 is checked against the `.dvc` file, so it is the same
+data version), then `dvc repro --force` rebuilds every stage and `make gate` checks the result:
+one command from nothing to gated models.
+
 `dvc repro` is the single entry point (the Makefile targets are thin wrappers). Every stage
 declares its code, data and params, so DVC knows exactly what is stale:
 
@@ -33,6 +38,7 @@ declares its code, data and params, so DVC knows exactly what is stale:
 | `ingest → clean → dedupe → split` | raw CSV, `params.yaml: language, seed, split, min_queue_count` | `data/splits/*.csv`, `reports/data_audit.json` |
 | `validate` | splits | `reports/data_validation.json` (fails the pipeline on any violation) |
 | `train@queue`, `train@priority` | splits, `configs/train_<task>.yaml`, `params.yaml: seed, eval` | `models/<task>_model/`, `reports/metrics_<task>.json`, plots |
+| `cross_validate@queue`, `cross_validate@priority` | train+val splits, champion blend weights | `reports/cv_<task>.json` (5-fold stratified CV, MLflow experiment `support-copilot-cv`) |
 | `evaluate` | both models, test split | `reports/metrics_summary.json` |
 | `build_faq_index`, `rag_eval` | `data/faq/*.md` | `data/faq_index/`, `reports/rag_eval.json` |
 | `simulate_stream`, `incident_eval` | test split, both models, `params.yaml: incident` | `reports/stream_eval.json`, `reports/incident_metrics.json` |
@@ -118,8 +124,11 @@ so every tag can be reproduced with `dvc pull && dvc repro`.
 
 - `ci.yml`: ruff, `dvc dag` (pipeline definition is valid), flows import, pytest. Tests that
   need local artifacts (models, MLflow store) skip on a fresh checkout.
-- `docker.yml`: builds the `serve` and `pipeline` images, validates the compose file,
-  pushes to GHCR on release tags.
+- `docker.yml`: builds the `serve` and `pipeline` images, validates the compose file
+  (all profiles), pushes the pipeline image to GHCR on release tags.
+- `cd.yml` (CD): builds and smoke-tests the serving container, publishes it to GHCR
+  (`:staging` on `main`, `:prod` + `:<tag>` on `v*`), then deploys to the staging / production
+  environments with health check and automatic rollback. See `docs/DEPLOYMENT.md`.
 - `model-gate.yml`: `scripts/check_model_gate.py` on the committed metrics, plus
   `dvc metrics diff` / `dvc params diff` against `main` in the job summary.
 
@@ -133,6 +142,8 @@ it*. The flows live in `src/copilot/orchestration/flows.py`:
 | `training-pipeline` | `dvc pull` → `dvc repro` validate, train@queue, train@priority, evaluate, rag_eval, incident_eval → quality gate → promote each **new** @challenger → re-score open tickets → drift report → optional `dvc push` | Sundays 02:00, `make pipeline` |
 | `drift-monitor` | Evidently drift report on live tickets; alert (or retrain with `--auto-retrain`) only when the live sample has ≥ 200 tickets | daily 06:00, `make drift-monitor` |
 | `feedback-retrain` | retrain on agent corrections → promotion gates | on demand, `make feedback-retrain` |
+| `ingest-new-data` | validate each CSV in `data/incoming/` (schema, labels, languages, empty text) → accepted batches to `data/raw/batches/` + `dvc add`, rejected ones to `data/incoming/rejected/` with the reasons → `training-pipeline` | on demand / by CT, `make ingest-new-data` |
+| `continuous-training` | decides whether to retrain: new data → `ingest-new-data`; ≥ 50 new corrections → `feedback-retrain`; drift (≥ 200 rows) or live accuracy < 0.70 without new labels → alert only | daily 07:00, `make ct` / `make ct-dry-run` |
 
 Design rules:
 - Stages run sequentially: `dvc repro` holds a repository lock, and an unchanged stage is
@@ -158,17 +169,33 @@ scheduler; `docker compose --profile mlops run --rm pipeline` runs one training 
 
 The MLOps containers mount the project at the same absolute path as on the host: DVC needs
 the git repository, and MLflow stores artifact locations as absolute paths, so runs logged
-on the host and in a container point to the same files. `MLFLOW_TRACKING_URI` overrides
+on the host and in a container point to the same files. `COPILOT_MLFLOW_TRACKING_URI` overrides
 `params.yaml` when a tracking server is used instead.
 
-The `Docker` workflow builds both targets on every push and PR, and publishes them to GHCR
-on a `v*` tag.
+The `Docker` workflow builds both targets on every push and PR; the serving image is
+published and deployed by the `CD` workflow.
 
 ## 10. Human feedback loop
 
 1. Agents correct routing or priority in the UI; corrections are stored in SQLite.
 2. `make retrain TASK=<queue|priority>` appends them to the training split and retrains.
 3. The result goes to `reports/retrain_<task>.json`; promotion still goes through the gates.
+
+## 11. Environments and deployment
+
+dev (local / `docker compose up`), staging (`make deploy-staging`, ports 18501/18000) and prod
+(`make deploy-prod`, 8501/8000 + monitoring) are separate compose projects configured by
+`deploy/<env>.env`. `scripts/deploy.sh` health-checks every deploy and rolls back
+automatically; `make deploy-rollback ENV=prod` rolls back by hand. Full guide:
+`docs/DEPLOYMENT.md`.
+
+## 12. Monitoring
+
+The API writes one structured JSON line per prediction and per error, and exposes Prometheus
+metrics at `/metrics` (traffic, latency, errors, predicted labels, confidence, review share,
+served-model F1, drift state, live accuracy from agent feedback). Prometheus evaluates 7 alert
+rules; Grafana shows the provisioned *Support Copilot* dashboard. Figures, alert thresholds
+and the retraining procedure: `docs/MONITORING_REPORT.md`.
 
 ## Governance
 

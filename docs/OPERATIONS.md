@@ -82,6 +82,22 @@ docker compose --profile mlops run --rm pipeline              # one training-pip
 docker compose --profile mlops run --rm pipeline drift        # one drift check
 ```
 
+Monitoring (profile `monitoring`): `make monitoring-up` → Prometheus :9090, Grafana :3000
+(dashboard *Support Copilot*; anonymous viewers, admin password `GRAFANA_ADMIN_PASSWORD`, default
+`admin`). Structured prediction / error logs: `docker compose logs api`, or the
+`copilot-logs` volume (`/srv/logs/predictions.jsonl`).
+
+### Staging and production
+
+```bash
+make deploy-staging            # app :18501, api :18000 (compose project copilot-staging)
+make deploy-prod               # app :8501, api :8000, Prometheus, Grafana (copilot-prod)
+make deploy-rollback ENV=prod  # previous image
+docker compose -p copilot-prod stop   # stop without losing data (never `down -v`)
+```
+
+Details, CD and the self-hosted runner setup: `docs/DEPLOYMENT.md`.
+
 ## 6. After promoting a new model
 
 ```bash
